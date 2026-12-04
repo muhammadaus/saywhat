@@ -49,3 +49,22 @@ DICTIONARY = {
         "required": ["action"],
     },
 }
+
+PROMPT_COACH = {
+    "name": "saywhat_prompt_coach",
+    "description": (
+        "After-the-fact coaching on how the user phrases prompts (structure, clarity, intent), not on "
+        "which words speech recognition heard. saywhat quietly reviews each dictated prompt once it is "
+        "sent (typed ones too if the user enabled that) and never interrupts the conversation. action "
+        "'last' reviews the most recent prompt: habits found with evidence and a tip each (filler "
+        "words, restarts, mid-prompt corrections, hedging, vague references, no clear ask, ask buried "
+        "at the end, run-on sentences, chained steps, no constraints, long pauses, fast pace), "
+        "strengths, and a 0-100 clarity score. action 'summary' shows recurring habits and the score "
+        "trend across recent prompts. action 'clear' deletes the prompt history. Use only when the user "
+        "asks how they could have phrased something better, or how their prompting is improving."),
+    "parameters": {
+        "type": "object",
+        "properties": {"action": {"type": "string", "enum": ["last", "summary", "clear"]}},
+        "required": ["action"],
+    },
+}

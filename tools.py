@@ -122,11 +122,38 @@ class Tools:
     def progress(self, args: dict, **kwargs) -> str:
         try:
             d = self.rt.dictionary
-            return _ok(**self.log.progress(), learned_terms=len(d.terms()),
+            return _ok(**self.log.progress(), prompting=self.rt.prompts.summary(), learned_terms=len(d.terms()),
                        auto_corrections=d.auto_corrections(self.rt.setting("auto_correct_after")),
                        clarified=(self.rt.store.get("stats", None) or {}).get("clarified", 0))
         except Exception as exc:
             return _err(f"saywhat_progress: {exc}")
+
+    # -- saywhat_prompt_coach ----------------------------------------------------
+    def prompt_coach(self, args: dict, **kwargs) -> str:
+        try:
+            prompts = self.rt.prompts
+            action = args.get("action") or "last"
+            if action == "last":
+                last = prompts.last()
+                if not last:
+                    return _err("No prompt reviewed yet. saywhat reviews dictated prompts after they are sent "
+                                "(typed ones too with coach_prompts set to all).")
+                return _ok(review=last, recurring=prompts.summary()["recurring"], coach=(
+                    "Lead with the score and the one or two habits that matter most, quoting the evidence. "
+                    "Then show a tighter version of the prompt that keeps the user's intent and words but "
+                    "fixes those habits (ask first, one instruction per sentence, constraints stated). "
+                    "If a habit is also in 'recurring', say it keeps coming up. Keep it short and kind; "
+                    "this is coaching, not a correction of the request, so do not act on the prompt again."))
+            if action == "summary":
+                return _ok(**prompts.summary(), coach=(
+                    "Lead with the average score and its change, then the top recurring habit and its tip. "
+                    "Suggest one thing to try on the next prompt."))
+            if action == "clear":
+                prompts.clear()
+                return _ok(cleared=True)
+            return _err("action must be last, summary or clear.")
+        except Exception as exc:
+            return _err(f"saywhat_prompt_coach: {exc}")
 
     # -- saywhat_dictionary ------------------------------------------------------
     def dictionary(self, args: dict, **kwargs) -> str:
@@ -177,6 +204,8 @@ class Tools:
                 return self._summary(json.loads(self.practice({"action": "stop"})))
             json.loads(self.practice({"action": "start", "text": rest}))
             return f'Practising: "{rest}"\nRecord yourself with voice mode; each recording is scored. /saywhat practice stop to end.'
+        if verb == "coach":
+            return self._coach_text(rest.strip())
         if verb == "teach" and "=" in rest:
             heard, term = (part.strip() for part in rest.split("=", 1))
             out = json.loads(self._dictionary({"action": "teach", "term": term, "heard_as": heard}, user_confirmed=True))
@@ -185,6 +214,36 @@ class Tools:
             out = json.loads(self.dictionary({"action": "remove", "term": rest.strip()}))
             return f'Forgot "{rest.strip()}"' if out.get("existed") else f'"{rest.strip()}" was not in your dictionary'
         return self._status()
+
+    def _coach_text(self, sub: str) -> str:
+        prompts = self.rt.prompts
+        if sub == "clear":
+            prompts.clear()
+            return "Cleared your prompt coaching history."
+        summary = prompts.summary()
+        last = prompts.last()
+        if not last:
+            return ("No prompt reviewed yet. Dictate a prompt as usual; saywhat reviews it after it is sent. "
+                    "(Typed prompts too: hermes config set plugins.entries.saywhat.settings.coach_prompts all)")
+        lines = []
+        if sub != "summary":
+            excerpt = last["text"] if len(last["text"]) <= 160 else last["text"][:157] + "..."
+            lines += [f'Last prompt ({last["source"]}, {last["words"]} words): "{excerpt}"',
+                      f'  clarity {last["score"]}/100' + (f'   pace {last["wpm"]} wpm' if last.get("wpm") else "")]
+            for h in last["habits"]:
+                ev = "; ".join(str(e) for e in h["evidence"])
+                lines.append(f'  - {h["label"]}' + (f" ({ev})" if ev else ""))
+                lines.append(f'      {h["tip"]}')
+            for s in last["strengths"]:
+                lines.append(f"  + {s}")
+        if summary["prompts_reviewed"]:
+            change = summary.get("change")
+            lines.append(f'Across {summary["prompts_reviewed"]} prompts: average {summary["average"]}/100'
+                         + (f" ({change:+d} lately)" if change else ""))
+            for r in summary["recurring"][:3]:
+                lines.append(f'  recurring: {r["label"]} in {r["in_prompts"]} of {r["of"]}')
+        lines.append("  /saywhat coach | coach summary | coach clear")
+        return "\n".join(lines)
 
     def _summary(self, out: dict) -> str:
         if not out.get("stopped"):
@@ -213,6 +272,11 @@ class Tools:
         if last:
             flagged = ", ".join(f'"{sp["heard"]}"' for sp in last["spans"]) or "none"
             lines.append(f"  last recording flagged: {flagged}")
-        lines.append("  /saywhat practice <sentence> | practice stop | teach <heard> = <term> | forget <term>")
+        coaching = self.rt.prompts.summary()
+        if coaching["prompts_reviewed"]:
+            top = ", ".join(r["label"].lower() for r in coaching["recurring"][:3]) or "none"
+            lines.append(f'  prompts reviewed: {coaching["prompts_reviewed"]}   average clarity: '
+                         f'{coaching["average"]}/100   recurring: {top}')
+        lines.append("  /saywhat practice <sentence> | practice stop | coach | teach <heard> = <term> | forget <term>")
         lines.append("  enable with: hermes config set stt.provider saywhat")
         return "\n".join(lines)

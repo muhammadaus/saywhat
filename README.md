@@ -36,6 +36,7 @@ recording went from three uncertain words to zero questions over a few turns.
 | **`pre_llm_call` hook** | When your message is a fresh dictation with uncertain words, tells the agent to confirm via `clarify` first: sentence choices, then word choices. Typed messages and confident dictation pass through untouched. |
 | **`post_tool_call` hook** | Reads your `clarify` answers and learns *heard → meant* pairs. It only learns about words saywhat itself flagged, so a confused or prompt-injected model can't rewrite your dictionary. |
 | **Practice mode** | Say a sentence you want to get across. saywhat compares what you meant with what a *neutral* listener (no personal vocabulary) heard, gives word-by-word verdicts and concrete tips ("spell it out: E. K. S."; "the 'pg' sound didn't come through"), plays a slow model pronunciation, and tracks your score across attempts. |
+| **Prompt coaching** | After a dictated prompt is sent, saywhat reviews *how* it was put, not which words were heard: filler words, restarts, mid-prompt corrections ("no wait…"), hedged or missing asks, an ask buried at the end, vague references ("it", "the thing"), run-on sentences, chained steps, no constraints or done-when, and (from word timings) long pauses and pace. It runs locally with plain heuristics and **never interrupts the turn**; you ask for the feedback afterwards. |
 | **Speaking profile** | Practice history and your hardest words. Those words feed back into everyday dictation, so recognition adapts to *your* accent instead of asking you to lose it. |
 
 ## Install
@@ -65,6 +66,18 @@ The first transcription downloads the Whisper model you choose (`base` by defaul
 You can also just ask: *"I want to practise saying 'PostgreSQL replication slot'"* (the
 `saywhat_practice` tool).
 
+**Prompt coaching** (after the fact, never mid-conversation):
+
+```
+/saywhat coach            review of your last prompt: clarity score, habits with evidence, a tip each
+/saywhat coach summary    habits that keep coming up across recent prompts, and the score trend
+/saywhat coach clear      delete the prompt history
+```
+
+Or ask: *"How could I have phrased that better?"* The agent calls `saywhat_prompt_coach` and shows you
+a tighter version of your prompt that fixes the habits it found. Dictated prompts are reviewed by
+default; set `coach_prompts` to `all` to include typed ones, or `off` to stop.
+
 **Your dictionary:**
 
 ```
@@ -91,6 +104,7 @@ A fix the *model* teaches is offered first but only becomes automatic once you c
 | `auto_correct_after` | `3` | confirmations before a mishearing is fixed silently |
 | `max_candidates` | `4` | choices per uncertain word |
 | `match_window_seconds` | `300` | how long a recording stays matched to your next message |
+| `coach_prompts` | `voice` | review sent prompts for later coaching: `voice` (dictated), `all` (typed too), `off` |
 
 ## Privacy and what it touches
 
@@ -106,8 +120,9 @@ A fix the *model* teaches is offered first but only becomes automatic once you c
   gateway hosts (Telegram, Discord, …) nothing is played on the server; the agent attaches the audio
   to its reply instead.
 - **Stored data** (profile-scoped, in Hermes `plugin-data`): your dictionary and learned
-  mishearings, the most recent transcript with word timings (never audio), practice scores and
-  hardest words. Remove a term with `/saywhat forget`.
+  mishearings, the most recent transcript with word timings (never audio), practice scores,
+  hardest words, and prompt-coaching scores and habit names for your last 50 prompts (the text of
+  only the most recent prompt is kept). `/saywhat coach clear` deletes the prompt history. Remove a term with `/saywhat forget`.
 - **Files read:** only an `audio_path` you or the agent pass to `saywhat_practice`, and only if it
   is an existing local audio file. URLs and other FFmpeg inputs are refused.
 - No credentials, no telemetry, no shell commands besides the audio player above.
