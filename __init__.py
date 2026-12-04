@@ -3,8 +3,9 @@
 A local faster-whisper STT provider measures per-word confidence. When a dictated
 message has words it is unsure of, the agent offers sentence-level then word-level
 choices (via ``clarify``) before acting, and every answer teaches a personal
-dictionary. A practice mode scores how clearly the user is understood, and prompt coaching
-reviews how each sent prompt was phrased, for feedback the user asks for afterwards.
+dictionary. A practice mode scores how clearly the user is understood. Prompt coaching
+reviews how each sent prompt was phrased (word choice and the whole prompt), for feedback the user
+asks for afterwards.
 """
 
 from . import hooks, schemas

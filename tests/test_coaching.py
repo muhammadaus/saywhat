@@ -150,11 +150,62 @@ def test_prompt_coach_tool_and_command(store):
     assert not json.loads(tools.prompt_coach({"action": "last"}))["success"]
     rt.prompts.record(review_prompt(RAMBLING), RAMBLING, "voice")
     out = json.loads(tools.prompt_coach({"action": "last"}))
-    assert out["success"] and out["review"]["text"] == RAMBLING and "tighter version" in out["coach"]
+    assert out["success"] and out["review"]["text"] == RAMBLING and "record_nuance" in out["coach"]
+    assert {h["habit"] for h in out["review"]["word_level"]} >= {"fillers"}
+    assert {h["habit"] for h in out["review"]["prompt_level"]} >= {"restarts", "buried_ask"}
     assert json.loads(tools.prompt_coach({"action": "summary"}))["prompts_reviewed"] == 1
-    assert json.loads(tools.progress({}))["prompting"]["prompts_reviewed"] == 1
     text = tools.command("coach")
-    assert "Filler words" in text and "clarity" in text
-    assert "prompts reviewed: 1" in tools.command("")
+    assert "Filler words" in text and "prompt score" in text and "Word level:" in text
+    assert "prompt coaching: 1 prompts reviewed" in tools.command("")
     assert tools.command("coach clear").startswith("Cleared")
     assert rt.prompts.last() is None
+
+
+def test_word_level_nuance_checks():
+    r = review_prompt("Just quickly handle the errors in the uploader and make it a bit faster. "
+                      "It should never fail. Sorry if this is a dumb question.")
+    by = {h["habit"]: h for h in r["habits"]}
+    assert {"minimizers", "fuzzy_verbs", "absolutes", "undercutting"} <= by.keys()
+    assert all(by[k]["level"] == "words" for k in ("minimizers", "fuzzy_verbs", "absolutes", "undercutting"))
+    assert "handle" in by["fuzzy_verbs"]["evidence"] and "never" in by["absolutes"]["evidence"]
+    assert "Precise wording" not in " ".join(r["strengths"])
+
+
+def test_every_habit_has_a_level_label_and_tip():
+    from saywhat.coaching import LABELS, TIPS, WEIGHTS
+    assert set(LABELS) == set(TIPS) == set(WEIGHTS)
+
+
+def test_nuance_read_records_known_tags_only(store):
+    rt = runtime(store)
+    tools = tools_for(rt)
+    assert json.loads(tools.prompt_coach({"action": "record_nuance", "tags": ["loaded_word"]}))["recorded"] == []
+    for _ in range(2):
+        rt.prompts.record(review_prompt(CLEAN), CLEAN, "voice")
+        out = json.loads(tools.prompt_coach({"action": "record_nuance",
+                                             "tags": ["tone_too_soft", "made_up", "tone_too_soft", 3]}))
+        assert out["recorded"] == ["tone_too_soft"]
+    assert rt.prompts.last()["nuance"][0]["level"] == "words"
+    recurring = {r["habit"]: r for r in rt.prompts.summary()["recurring"]}
+    assert recurring["tone_too_soft"]["in_prompts"] == 2
+    assert recurring["tone_too_soft"]["found_by"] == "agent's nuance read"
+    assert "from the agent's nuance read" in tools.command("coach")
+
+
+def test_coaching_stays_out_of_recognition_and_practice(store):
+    """Phrasing coaching never reports pronunciation/pace, never touches the dictionary, and keeps its
+    own score name and report, so it can't be confused with practice or recognition."""
+    from saywhat import schemas
+    rt = runtime(store)
+    tools = tools_for(rt)
+    words = [{"w": w, "p": 0.2, "s": i * 0.1, "e": i * 0.1 + 0.08} for i, w in enumerate(CLEAN.split())]
+    utt = analyze(words, vocabulary=[], corrections={}, auto={}, threshold=0.6)
+    rt.remember(utt)
+    make_pre_llm_call(rt)(user_message=utt["text"])
+    last = rt.prompts.last()
+    assert "wpm" not in last and not any(h["habit"] in {"fast_pace"} for h in last["habits"])
+    assert rt.dictionary.terms() == {}
+    assert "prompting" not in json.loads(tools.progress({}))
+    assert "clarity" not in tools.command("coach")
+    assert set(schemas.PROMPT_COACH["parameters"]["properties"]["tags"]["items"]["enum"]) == set(
+        __import__("saywhat.coaching", fromlist=["NUANCE_TAGS"]).NUANCE_TAGS)

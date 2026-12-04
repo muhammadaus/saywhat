@@ -36,7 +36,7 @@ recording went from three uncertain words to zero questions over a few turns.
 | **`pre_llm_call` hook** | When your message is a fresh dictation with uncertain words, tells the agent to confirm via `clarify` first: sentence choices, then word choices. Typed messages and confident dictation pass through untouched. |
 | **`post_tool_call` hook** | Reads your `clarify` answers and learns *heard → meant* pairs. It only learns about words saywhat itself flagged, so a confused or prompt-injected model can't rewrite your dictionary. |
 | **Practice mode** | Say a sentence you want to get across. saywhat compares what you meant with what a *neutral* listener (no personal vocabulary) heard, gives word-by-word verdicts and concrete tips ("spell it out: E. K. S."; "the 'pg' sound didn't come through"), plays a slow model pronunciation, and tracks your score across attempts. |
-| **Prompt coaching** | After a dictated prompt is sent, saywhat reviews *how* it was put, not which words were heard: filler words, restarts, mid-prompt corrections ("no wait…"), hedged or missing asks, an ask buried at the end, vague references ("it", "the thing"), run-on sentences, chained steps, no constraints or done-when, and (from word timings) long pauses and pace. It runs locally with plain heuristics and **never interrupts the turn**; you ask for the feedback afterwards. |
+| **Prompt coaching** | After a prompt is sent, saywhat reviews how it was *phrased*, at two levels. **Word level**: fuzzy verbs ("handle", "look into"), vague amounts and times ("a bit faster", "soon"), minimizers ("just", "quick"), absolutes, hedges, apologies, vague references, fillers. **Whole prompt**: is there a clear ask and does it come first, one instruction per sentence, steps and constraints stated, restarts, stopping to think mid-sentence. This local review is plain heuristics and **never interrupts the turn**. When you ask for coaching, your agent's model adds the nuance a rule can't catch (tone, connotation, unsaid assumptions, mixed goals) and shows a rewrite. |
 | **Speaking profile** | Practice history and your hardest words. Those words feed back into everyday dictation, so recognition adapts to *your* accent instead of asking you to lose it. |
 
 ## Install
@@ -69,14 +69,28 @@ You can also just ask: *"I want to practise saying 'PostgreSQL replication slot'
 **Prompt coaching** (after the fact, never mid-conversation):
 
 ```
-/saywhat coach            review of your last prompt: clarity score, habits with evidence, a tip each
+/saywhat coach            your last prompt: prompt score, word-level and whole-prompt habits, a tip each
 /saywhat coach summary    habits that keep coming up across recent prompts, and the score trend
 /saywhat coach clear      delete the prompt history
 ```
 
-Or ask: *"How could I have phrased that better?"* The agent calls `saywhat_prompt_coach` and shows you
-a tighter version of your prompt that fixes the habits it found. Dictated prompts are reviewed by
-default; set `coach_prompts` to `all` to include typed ones, or `off` to stop.
+Or ask: *"How could I have phrased that better?"* The agent calls `saywhat_prompt_coach`, adds its own
+read of tone and nuance, and shows you a rewrite that keeps your intent. The nuance it finds is saved
+as fixed tags (e.g. `tone_too_soft`, `implied_assumption`), so habits that keep coming up show in the
+summary. Dictated prompts are reviewed by default; set `coach_prompts` to `all` to include typed ones,
+or `off` to stop.
+
+**Which feature is which** (they don't overlap):
+
+| You want to know… | Feature | Ask with |
+|---|---|---|
+| Did it hear the right words? | Recognition + dictionary | automatic `clarify` questions, `/saywhat teach` |
+| Do I pronounce this clearly? | Practice | `/saywhat practice <sentence>` |
+| Did I phrase my request well? | Prompt coaching | `/saywhat coach`, "how could I have phrased that better?" |
+
+Coaching reviews the text you finally meant (after any `clarify` answer), never comments on
+pronunciation or pace, never changes your dictionary, and reports a *prompt score* that is separate
+from practice's clarity score.
 
 **Your dictionary:**
 
@@ -111,6 +125,8 @@ A fix the *model* teaches is offered first but only becomes automatic once you c
 - **Audio stays local.** Transcription runs on your machine with faster-whisper. saywhat makes no
   network calls of its own. On first use, faster-whisper downloads the model you picked from
   Hugging Face (`huggingface.co`) into the Hugging Face cache.
+- **Prompt coaching asks your LLM only when you ask for coaching.** The nuance read sends your last
+  prompt and its local review to the model Hermes already uses; nothing is sent after ordinary prompts.
 - **Dictated turns carry extra context to your LLM.** For an uncertain dictation, the confidence
   report and candidate sentences are added to your message, so they reach whichever model provider
   Hermes uses.
