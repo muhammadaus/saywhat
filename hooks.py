@@ -63,7 +63,7 @@ def make_pre_llm_call(rt: Runtime):
     def pre_llm_call(user_message="", **kwargs):
         utt = rt.match(user_message or "")
         if utt is None:
-            rt.coach(user_message or "")  # typed messages: recorded only when coach_prompts is "all"
+            rt.coach(user_message or "")  # typed prompts are coached too (coach_prompts "all", the default)
             return None
         target = rt.practice_target()
         if target:

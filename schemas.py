@@ -63,7 +63,7 @@ PROMPT_COACH = {
         "the whole prompt (clear ask, ask first, one instruction per sentence, steps, constraints, restarts, "
         "stopping to think mid-sentence, plus unsaid assumptions, missing context, mixed goals and scope "
         "from your own read). Not for misheard words (saywhat asks about those itself) or pronunciation "
-        "(use saywhat_practice). saywhat reviews each dictated prompt after it is sent and never interrupts. "
+        "(use saywhat_practice). saywhat reviews each prompt, typed or dictated, after it is sent and never interrupts. "
         "action 'last' returns the review of the most recent prompt and how to coach it; 'record_nuance' "
         "saves the nuance tags you found for it; 'summary' shows recurring habits and the prompt-score trend; "
         "'clear' deletes the history. Use only when the user asks how they could have phrased something "

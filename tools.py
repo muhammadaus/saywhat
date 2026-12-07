@@ -155,8 +155,8 @@ class Tools:
             if action == "last":
                 last = prompts.last()
                 if not last:
-                    return _err("No prompt reviewed yet. saywhat reviews dictated prompts after they are sent "
-                                "(typed ones too with coach_prompts set to all).")
+                    return _err("No prompt reviewed yet. saywhat reviews typed and dictated prompts after they "
+                                "are sent (unless the coach_prompts setting is voice or off).")
                 review = {k: v for k, v in last.items() if k != "habits"}
                 review["word_level"] = [h for h in last["habits"] if h["level"] == "words"]
                 review["prompt_level"] = [h for h in last["habits"] if h["level"] == "prompt"]
@@ -245,8 +245,8 @@ class Tools:
         summary = prompts.summary()
         last = prompts.last()
         if not last:
-            return ("No prompt reviewed yet. Dictate a prompt as usual; saywhat reviews its phrasing after it "
-                    "is sent. (Typed prompts too: set the saywhat coach_prompts setting to all.)")
+            return ("No prompt reviewed yet. Type or dictate a prompt as usual; saywhat reviews its phrasing "
+                    "after it is sent. (Check the saywhat coach_prompts setting if it is voice or off.)")
         lines = []
         if sub != "summary":
             excerpt = last["text"] if len(last["text"]) <= 160 else last["text"][:157] + "..."
@@ -270,8 +270,9 @@ class Tools:
                          "\"how could I have phrased that better?\"")
         if summary["prompts_reviewed"]:
             change = summary.get("change")
-            lines.append(f'Across {summary["prompts_reviewed"]} prompts: average prompt score {summary["average"]}/100'
-                         + (f" ({change:+d} lately)" if change else ""))
+            mix = ", ".join(f"{n} {src}" for src, n in summary.get("sources", {}).items())
+            lines.append(f'Across {summary["prompts_reviewed"]} prompts ({mix}): average prompt score '
+                         f'{summary["average"]}/100' + (f" ({change:+d} lately)" if change else ""))
             for r in summary["recurring"][:4]:
                 where = "word level" if r["level"] == "words" else "whole prompt"
                 lines.append(f'  recurring ({where}): {r["label"]} in {r["in_prompts"]} of {r["of"]}')

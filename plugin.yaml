@@ -29,4 +29,4 @@ config_schema:
   auto_correct_after: {type: int, default: 3, label: Auto-correct after, description: "Confirm a mishearing this many times and saywhat fixes it silently."}
   max_candidates: {type: int, default: 4, label: Choices per word, description: "Candidates offered per uncertain word (clarify shows at most 4)."}
   match_window_seconds: {type: int, default: 300, label: Match window (s), description: "How long a recording stays eligible to be matched to your next message."}
-  coach_prompts: {type: str, default: voice, label: Coach prompts, choices: [voice, all, "off"], description: "Review sent prompts for later coaching: dictated only, typed too, or off. Never interrupts the conversation."}
+  coach_prompts: {type: str, default: all, label: Coach prompts, choices: [all, voice, "off"], description: "Review sent prompts for later coaching: typed and dictated, dictated only, or off. Never interrupts the conversation."}

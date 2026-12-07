@@ -19,7 +19,7 @@ DEFAULTS: dict[str, Any] = {
     "auto_correct_after": 3,
     "max_candidates": 4,
     "match_window_seconds": 300,
-    "coach_prompts": "voice",
+    "coach_prompts": "all",
 }
 
 

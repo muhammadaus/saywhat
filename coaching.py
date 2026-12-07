@@ -338,7 +338,10 @@ class PromptLog:
         half = len(scores) // 2
         change = (round(sum(scores[half:]) / len(scores[half:]) - sum(scores[:half]) / half)
                   if half else None)
-        return {"prompts_reviewed": len(reviews), "average": round(sum(scores) / len(scores)),
+        sources: dict[str, int] = {}
+        for r in reviews:
+            sources[r.get("source", "voice")] = sources.get(r.get("source", "voice"), 0) + 1
+        return {"prompts_reviewed": len(reviews), "sources": sources, "average": round(sum(scores) / len(scores)),
                 "change": change, "trend": scores[-10:], "recurring": recurring[:5]}
 
     def clear(self) -> None:

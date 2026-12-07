@@ -108,14 +108,16 @@ def test_dictated_prompt_is_reviewed_without_changing_the_turn(store):
     assert last["source"] == "voice" and "fillers" in {h["habit"] for h in last["habits"]}
 
 
-def test_typed_prompts_only_when_enabled(store):
+def test_typed_prompts_are_coached_by_default(store):
     rt = runtime(store)
-    make_pre_llm_call(rt)(user_message=RAMBLING)
-    assert rt.prompts.last() is None
-    rt = runtime(store, coach_prompts="all")
-    make_pre_llm_call(rt)(user_message=RAMBLING)
+    assert make_pre_llm_call(rt)(user_message=RAMBLING) is None  # typed text passes through untouched
     make_pre_llm_call(rt)(user_message=RAMBLING)  # the same message again is not counted twice
     assert rt.prompts.last()["source"] == "typed" and rt.prompts.summary()["prompts_reviewed"] == 1
+    assert rt.pending_clarification() is None  # no recognition questions for typed text
+    assert rt.prompts.summary()["sources"] == {"typed": 1}
+    rt = runtime(store, coach_prompts="voice")
+    make_pre_llm_call(rt)(user_message=CLEAN)
+    assert rt.prompts.last()["text"] == RAMBLING
     rt = runtime(store, coach_prompts="off")
     make_pre_llm_call(rt)(user_message=CLEAN)
     assert rt.prompts.last()["text"] == RAMBLING

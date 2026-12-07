@@ -36,7 +36,7 @@ recording went from three uncertain words to zero questions over a few turns.
 | **`pre_llm_call` hook** | When your message is a fresh dictation with uncertain words, tells the agent to confirm via `clarify` first: sentence choices, then word choices. Typed messages and confident dictation pass through untouched. |
 | **`post_tool_call` hook** | Reads your `clarify` answers and learns *heard → meant* pairs. It only learns about words saywhat itself flagged, so a confused or prompt-injected model can't rewrite your dictionary. |
 | **Practice mode** | Say a sentence you want to get across. saywhat compares what you meant with what a *neutral* listener (no personal vocabulary) heard, gives word-by-word verdicts and concrete tips ("spell it out: E. K. S."; "the 'pg' sound didn't come through"), plays a slow model pronunciation, and tracks your score across attempts. |
-| **Prompt coaching** | After a prompt is sent, saywhat reviews how it was *phrased*, at two levels. **Word level**: fuzzy verbs ("handle", "look into"), vague amounts and times ("a bit faster", "soon"), minimizers ("just", "quick"), absolutes, hedges, apologies, vague references, fillers. **Whole prompt**: is there a clear ask and does it come first, one instruction per sentence, steps and constraints stated, restarts, stopping to think mid-sentence. This local review is plain heuristics and **never interrupts the turn**. When you ask for coaching, your agent's model adds the nuance a rule can't catch (tone, connotation, unsaid assumptions, mixed goals) and shows a rewrite. |
+| **Prompt coaching** | After a prompt is sent (typed or dictated), saywhat reviews how it was *phrased*, at two levels. **Word level**: fuzzy verbs ("handle", "look into"), vague amounts and times ("a bit faster", "soon"), minimizers ("just", "quick"), absolutes, hedges, apologies, vague references, fillers. **Whole prompt**: is there a clear ask and does it come first, one instruction per sentence, steps and constraints stated, restarts, stopping to think mid-sentence. This local review is plain heuristics and **never interrupts the turn**. When you ask for coaching, your agent's model adds the nuance a rule can't catch (tone, connotation, unsaid assumptions, mixed goals) and shows a rewrite. |
 | **Speaking profile** | Practice history and your hardest words. Those words feed back into everyday dictation, so recognition adapts to *your* accent instead of asking you to lose it. |
 
 ## Install
@@ -77,8 +77,9 @@ You can also just ask: *"I want to practise saying 'PostgreSQL replication slot'
 Or ask: *"How could I have phrased that better?"* The agent calls `saywhat_prompt_coach`, adds its own
 read of tone and nuance, and shows you a rewrite that keeps your intent. The nuance it finds is saved
 as fixed tags (e.g. `tone_too_soft`, `implied_assumption`), so habits that keep coming up show in the
-summary. Dictated prompts are reviewed by default; set `coach_prompts` to `all` to include typed ones,
-or `off` to stop.
+summary. Typed and dictated prompts are both reviewed by default, so coaching works even if you never
+use voice; set `coach_prompts` to `voice` for dictated prompts only, or `off` to stop. Recognition
+checks still apply only to dictation: typed messages are never questioned or corrected.
 
 **Which feature is which** (they don't overlap):
 
@@ -118,7 +119,7 @@ A fix the *model* teaches is offered first but only becomes automatic once you c
 | `auto_correct_after` | `3` | confirmations before a mishearing is fixed silently |
 | `max_candidates` | `4` | choices per uncertain word |
 | `match_window_seconds` | `300` | how long a recording stays matched to your next message |
-| `coach_prompts` | `voice` | review sent prompts for later coaching: `voice` (dictated), `all` (typed too), `off` |
+| `coach_prompts` | `all` | review sent prompts for later coaching: `all` (typed and dictated), `voice` (dictated only), `off` |
 
 ## Privacy and what it touches
 
