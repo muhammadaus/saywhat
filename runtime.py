@@ -11,6 +11,19 @@ from .align import normalize
 from .coaching import PromptLog, review_prompt
 from .dictionary import PersonalDictionary
 
+# Requests to review the preceding prompt. They are not new material to score, and recording
+# them would replace the review the user is asking about.
+_COACH_REQUESTS = frozenset({
+    "how could i have phrased that better",
+    "how can i phrase that better",
+    "how could i phrase that better",
+    "how should i have phrased that",
+    "review my last prompt",
+    "coach my last prompt",
+    "rewrite my last prompt",
+    "give me feedback on my last prompt",
+})
+
 DEFAULTS: dict[str, Any] = {
     "whisper_model": "base",
     "language": "",
@@ -94,6 +107,8 @@ class Runtime:
         if mode == "off" or (utterance is None and mode != "all"):
             return
         try:
+            if normalize(text) in _COACH_REQUESTS:
+                return  # keep the preceding review available to the coaching tool
             review = review_prompt(text, utterance["words"] if utterance else None)
             if review is None:
                 return

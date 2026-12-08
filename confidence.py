@@ -226,6 +226,30 @@ def analyze(words: list[dict], *, vocabulary, corrections: dict, auto: dict[str,
     }
 
 
+def confirmed_text(utterance: dict, answers: dict[str, str]) -> str:
+    """The sentence the user confirmed word by word.
+
+    ``answers`` maps a span's normalized ``heard`` text to the word(s) the user chose; spans
+    without an answer keep what was heard. Learned corrections are re-applied first (spans index
+    into the corrected words, not the raw ones), and each span keeps its trailing punctuation.
+    """
+    fixed, _ = _apply_auto(utterance["words"], {normalize(a["heard"]): a["chosen"]
+                                                for a in utterance["auto"]})
+    parts, idx = [], 0
+    for sp in utterance["spans"]:
+        parts.extend(w["w"] for w in fixed[idx:sp["i"]])
+        chosen = answers.get(normalize(sp["heard"]))
+        if chosen is None:
+            parts.extend(w["w"] for w in fixed[sp["i"]:sp["j"]])
+        else:
+            last = fixed[sp["j"] - 1]["w"]
+            tail = last[len(_strip_punct(last)):]
+            parts.append(chosen if not tail or chosen.endswith(tail) else chosen + tail)
+        idx = sp["j"]
+    parts.extend(w["w"] for w in fixed[idx:])
+    return " ".join(parts)
+
+
 def hotword_terms(utterance: dict, limit: int = 12) -> list[str]:
     """Vocabulary candidates worth biasing a re-listen pass toward."""
     terms = []

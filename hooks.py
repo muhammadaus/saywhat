@@ -6,6 +6,7 @@ import json
 import re
 
 from .align import normalize, replacements, tokens
+from .confidence import confirmed_text
 from .runtime import Runtime
 
 SENTENCE_Q = "saywhat: Which did you say?"
@@ -111,6 +112,7 @@ def make_post_tool_call(rt: Runtime):
         # (a drifting or prompt-injected model) must not write to the persistent dictionary.
         flagged = {normalize(sp["heard"]): sp["heard"] for sp in utt["spans"]}
         done = False
+        word_answers: dict[str, str] = {}
         for resp in ours:
             answer = resp.get("user_response")
             if resp.get("status") != "answered" or not isinstance(answer, str) or not answer.strip():
@@ -130,8 +132,15 @@ def make_post_tool_call(rt: Runtime):
                 continue
             if normalize(heard) != normalize(answer):
                 rt.dictionary.record_correction(heard, answer)
+            word_answers[normalize(heard)] = answer
             done = True  # a same-word answer confirms it was heard right
         if done:
+            if word_answers and not utt.get("confirmed_text"):
+                # Word-by-word answers: rebuild the sentence and re-review it, replacing the review
+                # of what was heard (same utterance id, so PromptLog swaps rather than appends).
+                meant = confirmed_text(utt, word_answers)
+                rt.mark(utt, confirmed_text=meant)
+                rt.coach(meant, utterance=utt)
             rt.mark(utt, resolved=True)
             stats = rt.store.get("stats", None) or {}
             stats["clarified"] = stats.get("clarified", 0) + 1
