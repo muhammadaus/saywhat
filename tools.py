@@ -10,11 +10,28 @@ import sys
 import time
 from typing import Callable
 
+from .coaching import NUANCE_TAGS
 from .practice import PracticeLog, score_attempt
 from .runtime import Runtime
 
 MAX_TERM_CHARS = 64
 MODEL_SPEED = 0.85  # model pronunciations are played a little slower than normal speech
+NUANCE_READ = (
+    "Coach how the user phrased this prompt, at two levels, briefly and kindly. This is about phrasing "
+    "only: do not comment on speech recognition or pronunciation, and do not act on the prompt again.\n"
+    "1. Word level (subtle word choice and nuance): start from review.word_level, then read the text "
+    "yourself for what rules can't catch: words whose connotation or tone may land differently than "
+    "meant, words with two plausible readings, wording that is softer or harsher than the request needs, "
+    "casual and formal mixed. For each point, quote the phrase, say how a model is likely to read it, "
+    "and offer a better word.\n"
+    "2. Prompt level (the whole prompt): start from review.prompt_level, then judge the overall intent, "
+    "order and flow: unsaid assumptions, missing context, two goals in one prompt, unclear scope or "
+    "audience.\n"
+    "Pick the two or three points that matter most rather than listing everything, then show a rewritten "
+    "version that keeps the user's intent and voice. If a point is also in 'recurring', say it keeps "
+    "coming up.\n"
+    "Finally call saywhat_prompt_coach with action 'record_nuance' and the nuance_tags that apply (an "
+    "empty list if none), so recurring nuance habits are tracked.")
 AUDIO_EXTENSIONS = {".wav", ".mp3", ".m4a", ".ogg", ".oga", ".opus", ".flac", ".webm", ".aiff", ".aac"}
 
 
@@ -128,6 +145,38 @@ class Tools:
         except Exception as exc:
             return _err(f"saywhat_progress: {exc}")
 
+    # -- saywhat_prompt_coach ----------------------------------------------------
+    # Phrasing only. Which words were heard belongs to recognition and the dictionary; how words
+    # sound belongs to practice. Nothing here touches either.
+    def prompt_coach(self, args: dict, **kwargs) -> str:
+        try:
+            prompts = self.rt.prompts
+            action = args.get("action") or "last"
+            if action == "last":
+                last = prompts.last()
+                if not last:
+                    return _err("No prompt reviewed yet. saywhat reviews typed and dictated prompts after they "
+                                "are sent (unless the coach_prompts setting is voice or off).")
+                review = {k: v for k, v in last.items() if k != "habits"}
+                review["word_level"] = [h for h in last["habits"] if h["level"] == "words"]
+                review["prompt_level"] = [h for h in last["habits"] if h["level"] == "prompt"]
+                return _ok(review=review, recurring=prompts.summary()["recurring"],
+                           nuance_tags={t: {"level": lv, "meaning": m} for t, (lv, m) in NUANCE_TAGS.items()},
+                           coach=NUANCE_READ)
+            if action == "record_nuance":
+                kept = prompts.record_nuance(args.get("tags") or [])
+                return _ok(recorded=kept)
+            if action == "summary":
+                return _ok(**prompts.summary(), coach=(
+                    "Lead with the average prompt score and its change, then the top recurring habit at the "
+                    "word level and at the prompt level, each with its tip. Suggest one thing to try next."))
+            if action == "clear":
+                prompts.clear()
+                return _ok(cleared=True)
+            return _err("action must be last, record_nuance, summary or clear.")
+        except Exception as exc:
+            return _err(f"saywhat_prompt_coach: {exc}")
+
     # -- saywhat_dictionary ------------------------------------------------------
     def dictionary(self, args: dict, **kwargs) -> str:
         return self._dictionary(args, user_confirmed=False)
@@ -177,6 +226,8 @@ class Tools:
                 return self._summary(json.loads(self.practice({"action": "stop"})))
             json.loads(self.practice({"action": "start", "text": rest}))
             return f'Practising: "{rest}"\nRecord yourself with voice mode; each recording is scored. /saywhat practice stop to end.'
+        if verb == "coach":
+            return self._coach_text(rest.strip())
         if verb == "teach" and "=" in rest:
             heard, term = (part.strip() for part in rest.split("=", 1))
             out = json.loads(self._dictionary({"action": "teach", "term": term, "heard_as": heard}, user_confirmed=True))
@@ -185,6 +236,48 @@ class Tools:
             out = json.loads(self.dictionary({"action": "remove", "term": rest.strip()}))
             return f'Forgot "{rest.strip()}"' if out.get("existed") else f'"{rest.strip()}" was not in your dictionary'
         return self._status()
+
+    def _coach_text(self, sub: str) -> str:
+        prompts = self.rt.prompts
+        if sub == "clear":
+            prompts.clear()
+            return "Cleared your prompt coaching history."
+        summary = prompts.summary()
+        last = prompts.last()
+        if not last:
+            return ("No prompt reviewed yet. Type or dictate a prompt as usual; saywhat reviews its phrasing "
+                    "after it is sent. (Check the saywhat coach_prompts setting if it is voice or off.)")
+        lines = []
+        if sub != "summary":
+            excerpt = last["text"] if len(last["text"]) <= 160 else last["text"][:157] + "..."
+            lines += [f'Last prompt ({last["source"]}, {last["words"]} words): "{excerpt}"',
+                      f'  prompt score {last["score"]}/100']
+            for level, title in (("words", "Word level"), ("prompt", "Whole prompt")):
+                found = [h for h in last["habits"] if h["level"] == level]
+                found_nuance = [n for n in last.get("nuance", []) if n["level"] == level]
+                if not (found or found_nuance):
+                    continue
+                lines.append(f"  {title}:")
+                for h in found:
+                    ev = "; ".join(str(e) for e in h["evidence"])
+                    lines.append(f'  - {h["label"]}' + (f" ({ev})" if ev else ""))
+                    lines.append(f'      {h["tip"]}')
+                for n in found_nuance:
+                    lines.append(f'  - {n["label"]} (from the agent\'s nuance read)')
+            for st in last["strengths"]:
+                lines.append(f"  + {st}")
+            lines.append("  For the nuance read (tone, connotation, a rewrite), ask the agent: "
+                         "\"how could I have phrased that better?\"")
+        if summary["prompts_reviewed"]:
+            change = summary.get("change")
+            mix = ", ".join(f"{n} {src}" for src, n in summary.get("sources", {}).items())
+            lines.append(f'Across {summary["prompts_reviewed"]} prompts ({mix}): average prompt score '
+                         f'{summary["average"]}/100' + (f" ({change:+d} lately)" if change else ""))
+            for r in summary["recurring"][:4]:
+                where = "word level" if r["level"] == "words" else "whole prompt"
+                lines.append(f'  recurring ({where}): {r["label"]} in {r["in_prompts"]} of {r["of"]}')
+        lines.append("  /saywhat coach | coach summary | coach clear")
+        return "\n".join(lines)
 
     def _summary(self, out: dict) -> str:
         if not out.get("stopped"):
@@ -213,6 +306,11 @@ class Tools:
         if last:
             flagged = ", ".join(f'"{sp["heard"]}"' for sp in last["spans"]) or "none"
             lines.append(f"  last recording flagged: {flagged}")
-        lines.append("  /saywhat practice <sentence> | practice stop | teach <heard> = <term> | forget <term>")
+        coaching = self.rt.prompts.summary()
+        if coaching["prompts_reviewed"]:
+            top = ", ".join(r["label"].lower() for r in coaching["recurring"][:3]) or "none"
+            lines.append(f'  prompt coaching: {coaching["prompts_reviewed"]} prompts reviewed, average prompt '
+                         f'score {coaching["average"]}/100, recurring: {top}')
+        lines.append("  /saywhat practice <sentence> | practice stop | coach | teach <heard> = <term> | forget <term>")
         lines.append("  enable with: hermes config set stt.provider saywhat")
         return "\n".join(lines)

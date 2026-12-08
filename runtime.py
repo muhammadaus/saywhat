@@ -8,6 +8,7 @@ from collections import deque
 from typing import Any, Callable
 
 from .align import normalize
+from .coaching import PromptLog, review_prompt
 from .dictionary import PersonalDictionary
 
 DEFAULTS: dict[str, Any] = {
@@ -18,6 +19,7 @@ DEFAULTS: dict[str, Any] = {
     "auto_correct_after": 3,
     "max_candidates": 4,
     "match_window_seconds": 300,
+    "coach_prompts": "all",
 }
 
 
@@ -26,6 +28,7 @@ class Runtime:
         self.store = store
         self._get_setting = get_setting
         self.dictionary = PersonalDictionary(store)
+        self.prompts = PromptLog(store)
         self._recent: deque[dict] = deque(maxlen=8)
         self._lock = threading.Lock()
 
@@ -83,3 +86,20 @@ class Runtime:
 
     def set_practice_target(self, text: str | None) -> None:
         self.store.set("practice_target", text)
+
+    # -- prompt coaching -------------------------------------------------------
+    def coach(self, text: str, *, utterance: dict | None = None) -> None:
+        """Review a sent prompt for later coaching. Never raises and never changes the turn."""
+        mode = str(self.setting("coach_prompts")).lower()
+        if mode == "off" or (utterance is None and mode != "all"):
+            return
+        try:
+            review = review_prompt(text, utterance["words"] if utterance else None)
+            if review is None:
+                return
+            if utterance is None and (self.prompts.last() or {}).get("text") == text:
+                return  # the same typed message seen again on a retry
+            self.prompts.record(review, text, "voice" if utterance else "typed",
+                                utterance["id"] if utterance else None)
+        except Exception:
+            pass

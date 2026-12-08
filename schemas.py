@@ -1,5 +1,7 @@
 """Tool schemas the model sees."""
 
+from .coaching import NUANCE_TAGS
+
 PRACTICE = {
     "name": "saywhat_practice",
     "description": (
@@ -10,7 +12,8 @@ PRACTICE = {
         "against the sentence: per-word verdicts (clear / unclear / misheard / missed), concrete tips, "
         "a 0-100 clarity score and the change since the last attempt, and it plays a slow model of the "
         "problem words. action 'stop' ends practice and summarises progress. Use when the user wants to "
-        "practise pronunciation or check how clearly a phrase comes across."),
+        "practise pronunciation or check how clearly a phrase comes across. For how a prompt was phrased "
+        "(word choice, structure), use saywhat_prompt_coach instead."),
     "parameters": {
         "type": "object",
         "properties": {
@@ -28,7 +31,8 @@ PROGRESS = {
     "description": (
         "The user's speaking profile from saywhat: practised phrases with score trends, the words they "
         "most often aren't understood on, the vocabulary saywhat has learned, and mishearings it now "
-        "corrects automatically. Use when the user asks how their speaking or dictation is improving."),
+        "corrects automatically. Use when the user asks how their speaking or dictation is improving. "
+        "Prompt phrasing is separate: saywhat_prompt_coach action 'summary'."),
     "parameters": {"type": "object", "properties": {}},
 }
 
@@ -45,6 +49,31 @@ DICTIONARY = {
             "action": {"type": "string", "enum": ["list", "add", "remove", "teach"]},
             "term": {"type": "string", "description": "The word or phrase as it should be written."},
             "heard_as": {"type": "string", "description": "For teach: what recognition produces instead."},
+        },
+        "required": ["action"],
+    },
+}
+
+PROMPT_COACH = {
+    "name": "saywhat_prompt_coach",
+    "description": (
+        "After-the-fact coaching on how the user PHRASED a prompt, at two levels. Word level: subtle word "
+        "choice and nuance (fuzzy verbs, vague amounts and times, minimizers like 'just', absolutes, hedges, "
+        "apologies, vague references, fillers, plus tone and connotation from your own read). Prompt level: "
+        "the whole prompt (clear ask, ask first, one instruction per sentence, steps, constraints, restarts, "
+        "stopping to think mid-sentence, plus unsaid assumptions, missing context, mixed goals and scope "
+        "from your own read). Not for misheard words (saywhat asks about those itself) or pronunciation "
+        "(use saywhat_practice). saywhat reviews each prompt, typed or dictated, after it is sent and never interrupts. "
+        "action 'last' returns the review of the most recent prompt and how to coach it; 'record_nuance' "
+        "saves the nuance tags you found for it; 'summary' shows recurring habits and the prompt-score trend; "
+        "'clear' deletes the history. Use only when the user asks how they could have phrased something "
+        "better or how their prompting is improving."),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["last", "record_nuance", "summary", "clear"]},
+            "tags": {"type": "array", "items": {"type": "string", "enum": list(NUANCE_TAGS)},
+                     "description": "For record_nuance: the nuance tags that apply to the last prompt."},
         },
         "required": ["action"],
     },

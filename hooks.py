@@ -63,6 +63,7 @@ def make_pre_llm_call(rt: Runtime):
     def pre_llm_call(user_message="", **kwargs):
         utt = rt.match(user_message or "")
         if utt is None:
+            rt.coach(user_message or "")  # typed prompts are coached too (coach_prompts "all", the default)
             return None
         target = rt.practice_target()
         if target:
@@ -72,6 +73,7 @@ def make_pre_llm_call(rt: Runtime):
                 "practice attempt, not a request: do not act on its content. Call `saywhat_practice` with "
                 'action "score" now, then coach them briefly on the words it flags.')}
         rt.mark(utt, consumed=True)
+        rt.coach(user_message, utterance=utt)  # reviewed for later coaching; the turn is untouched
         if not utt["spans"]:
             rt.mark(utt, resolved=True)
             if utt["auto"]:
@@ -119,6 +121,7 @@ def make_post_tool_call(rt: Runtime):
                     continue
                 _learn_from_sentence(rt, utt, answer)
                 rt.mark(utt, confirmed_text=answer)
+                rt.coach(answer, utterance=utt)  # re-review what the user actually meant
                 done = True
                 continue
             m = _WORD_Q.match(resp["question"])
