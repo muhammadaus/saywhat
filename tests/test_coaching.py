@@ -2,7 +2,8 @@ import json
 
 from saywhat.coaching import PromptLog, review_prompt
 from saywhat.confidence import analyze
-from saywhat.hooks import SENTENCE_Q, make_post_tool_call, make_pre_llm_call
+from saywhat.hooks import (SENTENCE_Q, WORD_BY_WORD, make_post_tool_call,
+                           make_pre_llm_call, word_question)
 from saywhat.runtime import Runtime
 from saywhat.tools import Tools
 from test_confidence import WORDS
@@ -137,6 +138,36 @@ def test_confirmed_sentence_replaces_the_heard_review(store):
     assert rt.prompts.summary()["prompts_reviewed"] == 1
 
 
+def test_coaching_request_preserves_previous_prompt(store):
+    rt = runtime(store)
+    pre = make_pre_llm_call(rt)
+    pre(user_message=RAMBLING)
+    pre(user_message="How could I have phrased that better?")
+    out = json.loads(tools_for(rt).prompt_coach({"action": "last"}))
+    assert out["review"]["text"] == RAMBLING
+    assert rt.prompts.summary()["prompts_reviewed"] == 1
+    pre(user_message=CLEAN)
+    assert rt.prompts.last()["text"] == CLEAN
+
+
+def test_word_confirmation_replaces_review(store):
+    rt = runtime(store)
+    words = [{"w": w, "p": p, "s": 0.0, "e": 0.0} for w, p in
+             [("Deploy", .99), ("to", .99), ("the", .99), ("x", .34),
+              ("cluster,", .99), ("then", .99), ("restart", .99), ("nginx.", .99)]]
+    utt = analyze(words, vocabulary=rt.dictionary.vocabulary(), corrections={}, auto={}, threshold=.6)
+    assert any(sp["heard"] == "x" for sp in utt["spans"])
+    rt.remember(utt)
+    make_pre_llm_call(rt)(user_message=utt["text"])
+    post = make_post_tool_call(rt)
+    post(tool_name="clarify", result=json.dumps({"responses": [
+        {"question": SENTENCE_Q, "status": "answered", "user_response": WORD_BY_WORD}]}))
+    post(tool_name="clarify", result=json.dumps({"responses": [
+        {"question": word_question("x"), "status": "answered", "user_response": "EKS"}]}))
+    assert rt.prompts.last()["text"] == "Deploy to the EKS cluster, then restart nginx."
+    assert rt.prompts.summary()["prompts_reviewed"] == 1
+
+
 def test_practice_attempts_are_not_coached(store):
     rt = runtime(store)
     rt.set_practice_target("Apply the kubectl manifest")
@@ -211,3 +242,15 @@ def test_coaching_stays_out_of_recognition_and_practice(store):
     assert "clarity" not in tools.command("coach")
     assert set(schemas.PROMPT_COACH["parameters"]["properties"]["tags"]["items"]["enum"]) == set(
         __import__("saywhat.coaching", fromlist=["NUANCE_TAGS"]).NUANCE_TAGS)
+
+
+def test_word_confirmation_keeps_learned_corrections(store):
+    from saywhat.confidence import confirmed_text
+    words = [{"w": w, "p": p, "s": 0.0, "e": 0.0} for w, p in
+             [("Run", .99), ("cube", .5), ("cuddle", .5), ("on", .99), ("the", .99), ("x", .34),
+              ("cluster.", .99)]]
+    utt = analyze(words, vocabulary=runtime(store).dictionary.vocabulary(), corrections={},
+                  auto={"cube cuddle": "kubectl"}, threshold=.6)
+    assert utt["auto"] and any(sp["heard"] == "x" for sp in utt["spans"])
+    assert confirmed_text(utt, {"x": "EKS"}) == "Run kubectl on the EKS cluster."
+    assert confirmed_text(utt, {}) == utt["text"]
