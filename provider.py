@@ -69,12 +69,18 @@ def transcribe_utterance(runtime: Runtime, recognizer: Recognizer, file_path: st
                              prompt=None if practising else prompt, hotwords=" ".join(personal) or None)
     d = runtime.dictionary
 
+    infer = runtime.setting("auto_correct_confidence")
+
     def build(alt_text=None):
         return analyze(words, vocabulary=d.vocabulary(), corrections=d.corrections(),
                        auto={} if practising else d.auto_corrections(runtime.setting("auto_correct_after")),
                        threshold=runtime.setting("threshold"),
                        max_candidates=runtime.setting("max_candidates"),
-                       alt_text=alt_text, source=source, personal=() if practising else personal)
+                       alt_text=alt_text, source=source, personal=() if practising else personal,
+                       unfamiliar_below=0.0 if practising else runtime.setting("ask_unfamiliar_below"),
+                       known=() if practising else tuple(d.terms()),
+                       infer_above=None if practising or infer >= 1.0 else infer,  # 1.0 turns it off
+                       calibrator=runtime.calibrator, rejected=d.rejected())
 
     utterance = build()
     if utterance["spans"] and not practising:
@@ -85,6 +91,10 @@ def transcribe_utterance(runtime: Runtime, recognizer: Recognizer, file_path: st
         alt_text = " ".join(w["w"] for w in alt_words)
         if normalize(alt_text) != normalize(utterance["raw_text"]):
             utterance = build(alt_text)
+    if not practising:
+        d.touch(utterance["text"])
+        if any(a.get("inferred") for a in utterance["auto"]):
+            runtime.calibrator.record_inferred(sum(1 for a in utterance["auto"] if a.get("inferred")))
     runtime.remember(utterance)
     return utterance
 

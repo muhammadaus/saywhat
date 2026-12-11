@@ -8,6 +8,7 @@ from collections import deque
 from typing import Any, Callable
 
 from .align import normalize
+from .calibration import Calibrator
 from .coaching import PromptLog, review_prompt
 from .dictionary import PersonalDictionary
 
@@ -30,6 +31,8 @@ DEFAULTS: dict[str, Any] = {
     "device": "auto",
     "threshold": 0.6,
     "auto_correct_after": 3,
+    "auto_correct_confidence": 0.9,
+    "ask_unfamiliar_below": 0.45,
     "max_candidates": 4,
     "match_window_seconds": 300,
     "coach_prompts": "all",
@@ -41,6 +44,7 @@ class Runtime:
         self.store = store
         self._get_setting = get_setting
         self.dictionary = PersonalDictionary(store)
+        self.calibrator = Calibrator(store)
         # Recognition learning is profile-local; prompting habits are intentionally shared
         # across the user's profiles when a shared coaching store is supplied.
         self.prompts = PromptLog(coaching_store or store)
@@ -86,6 +90,15 @@ class Runtime:
             utterance.update(fields)
         if (self.store.get("last_utterance", None) or {}).get("id") == utterance["id"]:
             self.store.set("last_utterance", utterance)
+
+    def awaiting_repeat(self) -> dict | None:
+        """The utterance whose unclear word the user chose to say again, if still fresh."""
+        horizon = time.time() - self.setting("match_window_seconds")
+        with self._lock:
+            for utt in reversed(self._recent):
+                if utt.get("awaiting_repeat") and not utt.get("resolved") and utt["ts"] >= horizon:
+                    return utt
+        return None
 
     def pending_clarification(self) -> dict | None:
         """The most recent utterance the agent was asked to clarify and has not resolved."""
