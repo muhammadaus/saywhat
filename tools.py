@@ -141,7 +141,8 @@ class Tools:
             d = self.rt.dictionary
             return _ok(**self.log.progress(), learned_terms=len(d.terms()),
                        auto_corrections=d.auto_corrections(self.rt.setting("auto_correct_after")),
-                       clarified=(self.rt.store.get("stats", None) or {}).get("clarified", 0))
+                       clarified=(self.rt.store.get("stats", None) or {}).get("clarified", 0),
+                       recognition=self.rt.calibrator.report())
         except Exception as exc:
             return _err(f"saywhat_progress: {exc}")
 
@@ -190,16 +191,32 @@ class Tools:
             action = args.get("action")
             term = (args.get("term") or "").strip()
             if action == "list":
-                terms = sorted(d.terms().items(), key=lambda kv: -kv[1]["count"])
-                return _ok(terms=[{"term": t, "uses": e["count"], "source": e["source"]} for t, e in terms],
+                now = time.time()
+                terms = sorted(d.terms().items(), key=lambda kv: -d.strength(kv[1], now))
+                return _ok(terms=[{"term": t, "uses": e["count"], "heard": e.get("seen", 0), "source": e["source"],
+                                   "last_used_days_ago": round((now - e.get("last", e.get("added", now))) / 86400)}
+                                  for t, e in terms],
                            mishearings=d.corrections(),
-                           automatic=d.auto_corrections(self.rt.setting("auto_correct_after")))
+                           automatic=d.auto_corrections(self.rt.setting("auto_correct_after")),
+                           never_automatic=d.rejected())
             if not term or len(term) > MAX_TERM_CHARS:
                 return _err(f"'{action}' needs a term of 1-{MAX_TERM_CHARS} characters.")
             if action == "add":
                 return _ok(added=term, new=d.add_term(term))
             if action == "remove":
                 return _ok(removed=term, existed=d.remove_term(term))
+            if action == "reject":
+                heard = (args.get("heard_as") or "").strip()
+                if not heard or len(heard) > MAX_TERM_CHARS:
+                    return _err("reject needs heard_as: the words that were heard and wrongly corrected.")
+                # Safe for the model to call: it only makes saywhat ask instead of correcting.
+                d.reject(heard, term)
+                last = self.rt.last_utterance() or {}
+                hit = next((a for a in last.get("auto", []) if a.get("inferred")
+                            and a["heard"].lower() == heard.lower() and a["chosen"].lower() == term.lower()), None)
+                if hit:
+                    self.rt.calibrator.record_rejected(hit["prior"])
+                return _ok(rejected={heard: term}, note="saywhat will ask instead of correcting this from now on.")
             if action == "teach":
                 heard = (args.get("heard_as") or "").strip()
                 if not heard or len(heard) > MAX_TERM_CHARS:
@@ -212,7 +229,7 @@ class Tools:
                 return _ok(taught={heard: term}, note=(
                     "Applied automatically from the next recording." if user_confirmed else
                     f"Offered first from now on; automatic after the user confirms it {full - 1} more time(s)."))
-            return _err("action must be list, add, remove or teach.")
+            return _err("action must be list, add, remove, teach or reject.")
         except Exception as exc:
             return _err(f"saywhat_dictionary: {exc}")
 
@@ -292,9 +309,14 @@ class Tools:
         d = self.rt.dictionary
         auto = d.auto_corrections(self.rt.setting("auto_correct_after"))
         prog = self.log.progress()
+        cal = self.rt.calibrator.report()
         lines = ["saywhat: voice input that asks instead of guessing",
                  f"  personal terms: {len(d.terms())}   automatic fixes: {len(auto)}   "
                  f"clarified so far: {(self.rt.store.get('stats', None) or {}).get('clarified', 0)}"]
+        if cal["answers"] or cal["auto_inferred"]:
+            right = f"{round(cal['best_guess_right'] * 100)}%" if cal["best_guess_right"] is not None else "n/a"
+            lines.append(f"  best guess right: {right} of answers   corrected without asking: "
+                         f"{cal['auto_inferred']} ({cal['auto_rejected']} undone)")
         for heard, chosen in list(auto.items())[:5]:
             lines.append(f'    "{heard}" -> "{chosen}"')
         target = self.rt.practice_target()

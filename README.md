@@ -27,6 +27,24 @@ Choose "word by word" and you get one question per uncertain word (`"x"` → `EK
 pick is learned. After three confirmations a mishearing is fixed silently. In testing, the same
 recording went from three uncertain words to zero questions over a few turns.
 
+### Three outcomes for an uncertain word
+
+| Outcome | When | What happens |
+|---|---|---|
+| **Correct** | The best candidate is backed by two independent signals (for example a sound-alike match *and* the biased re-listen), the recognizer itself was unsure, and saywhat's calibrated confidence reaches `auto_correct_confidence` | Fixed without asking. The agent mentions it in one line so you can object; saying it was wrong makes saywhat ask about that pair from then on. |
+| **Ask** (choose) | There are candidates but the evidence is not strong enough | Sentence choices, then word choices, as above. |
+| **Ask** (unfamiliar) | Nothing similar is known and the recognizer was below `ask_unfamiliar_below` | `"zorblax"` → *as heard · I'll say it again · Other*. Say it again by voice, or spell it (`z-o-r-b-l-a-x`, "zulu oscar …", or dictated letters). A word you confirm is added to your dictionary and not asked again. |
+
+When most of a message is unclear, saywhat asks you to say the whole thing again instead of
+asking word by word.
+
+**Calibration.** Every answer tells saywhat whether its best guess was right. Those outcomes are
+kept per confidence level and blended with the heuristic estimate, so corrections without asking
+only happen at confidence levels where saywhat has actually been right for *you*, and become rarer
+after it is wrong. One- and two-letter words, function words and confidently heard words are never
+rewritten without asking. `/saywhat` shows how often the best guess was right and how many
+automatic corrections were undone.
+
 ## How it works
 
 | Piece | What it does |
@@ -37,6 +55,7 @@ recording went from three uncertain words to zero questions over a few turns.
 | **`post_tool_call` hook** | Reads your `clarify` answers and learns *heard → meant* pairs. It only learns about words saywhat itself flagged, so a confused or prompt-injected model can't rewrite your dictionary. |
 | **Practice mode** | Say a sentence you want to get across. saywhat compares what you meant with what a *neutral* listener (no personal vocabulary) heard, gives word-by-word verdicts and concrete tips ("spell it out: E. K. S."; "the 'pg' sound didn't come through"), plays a slow model pronunciation, and tracks your score across attempts. |
 | **Prompt coaching** | After a prompt is sent (typed or dictated), saywhat reviews how it was *phrased*, at two levels. **Word level**: fuzzy verbs ("handle", "look into"), vague amounts and times ("a bit faster", "soon"), minimizers ("just", "quick"), absolutes, hedges, apologies, vague references, fillers. **Whole prompt**: is there a clear ask and does it come first, one instruction per sentence, steps and constraints stated, restarts, stopping to think mid-sentence. This local review is plain heuristics and **never interrupts the turn**. When you ask for coaching, your agent's model adds the nuance a rule can't catch (tone, connotation, unsaid assumptions, mixed goals) and shows a rewrite. |
+| **Personal dictionary** | Terms you use, mishearings you taught, words you confirmed, and pairs you said were wrong. Terms are ranked by use and recency (a 90-day half-life), and are reinforced each time they are heard in your dictation, so the recognizer hints follow what you say now; terms you stopped using fade from the hints but are never deleted. |
 | **Speaking profile** | Practice history and your hardest words. Those words feed back into everyday dictation, so recognition adapts to *your* accent instead of asking you to lose it. |
 
 ## Install
@@ -101,6 +120,9 @@ from practice's clarity score.
 /saywhat forget nginx
 ```
 
+If saywhat corrected something without asking and got it wrong, just say so; the agent calls
+`saywhat_dictionary` with `reject`, and that pair is asked about from then on.
+
 Or ask the agent ("add Supabase to my voice dictionary"). It uses the `saywhat_dictionary` tool.
 A fix the *model* teaches is offered first but only becomes automatic once you confirm it.
 
@@ -117,6 +139,8 @@ A fix the *model* teaches is offered first but only becomes automatic once you c
 | `device` | `auto` | `auto`, `cpu`, `cuda` |
 | `threshold` | `0.6` | ask about words the recognizer is less sure of than this |
 | `auto_correct_after` | `3` | confirmations before a mishearing is fixed silently |
+| `auto_correct_confidence` | `0.9` | calibrated confidence needed to fix a strongly supported mishearing without asking; `1` turns it off |
+| `ask_unfamiliar_below` | `0.45` | ask you to repeat or spell a word nothing similar is known for, below this confidence; `0` turns it off |
 | `max_candidates` | `4` | choices per uncertain word |
 | `match_window_seconds` | `300` | how long a recording stays matched to your next message |
 | `coach_prompts` | `all` | review sent prompts for later coaching: `all` (typed and dictated), `voice` (dictated only), `off` |
@@ -137,7 +161,8 @@ A fix the *model* teaches is offered first but only becomes automatic once you c
   gateway hosts (Telegram, Discord, …) nothing is played on the server; the agent attaches the audio
   to its reply instead.
 - **Profile-specific voice learning** (in that profile's Hermes `plugin-data`): your dictionary and
-  learned mishearings, the most recent transcript with word timings (never audio), practice scores,
+  learned mishearings, counts of how often its best guess was right, the most recent transcript with
+  word timings (never audio), practice scores,
   and hardest words. This lets each agent adapt to the vocabulary and accent habits relevant to its
   own work without leaking them into other profiles.
 - **Shared prompt reflection** (one local user-level file at

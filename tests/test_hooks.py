@@ -79,7 +79,7 @@ def test_three_confirmations_make_it_automatic(store):
     assert u["text"] == INTENDED and u["spans"] == []
     rt.remember(u)
     ctx = make_pre_llm_call(rt)(user_message=u["text"])
-    assert "applied corrections the user taught before" in ctx["context"]
+    assert "corrected from what the user taught saywhat before" in ctx["context"]
 
 
 def test_other_tools_and_bad_results_are_ignored(store):

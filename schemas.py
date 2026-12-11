@@ -42,13 +42,15 @@ DICTIONARY = {
         "Manage the user's personal voice dictionary, which biases speech recognition toward their "
         "vocabulary. action 'list' shows terms and learned mishearings; 'add' adds a term (e.g. a "
         "product or library name); 'remove' forgets a term; 'teach' tells saywhat that what it hears "
-        "as heard_as means term (offered first from then on, and automatic once the user confirms it)."),
+        "as heard_as means term (offered first from then on, and automatic once the user confirms it); "
+        "'reject' tells saywhat that a correction it made without asking (heard_as -> term) was wrong, so "
+        "it asks next time instead."),
     "parameters": {
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["list", "add", "remove", "teach"]},
+            "action": {"type": "string", "enum": ["list", "add", "remove", "teach", "reject"]},
             "term": {"type": "string", "description": "The word or phrase as it should be written."},
-            "heard_as": {"type": "string", "description": "For teach: what recognition produces instead."},
+            "heard_as": {"type": "string", "description": "For teach and reject: what recognition produced."},
         },
         "required": ["action"],
     },

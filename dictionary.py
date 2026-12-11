@@ -13,6 +13,8 @@ from pathlib import Path
 from .align import norm, normalize
 
 _KEY = "dictionary"
+HALF_LIFE_DAYS = 90  # a term unused for this long counts half as much when choosing recognizer hints
+_DAY = 86400
 _LEXICON = Path(__file__).with_name("lexicon.txt")
 
 
@@ -37,6 +39,7 @@ class PersonalDictionary:
         data = self._store.get(_KEY, None) or {}
         data.setdefault("terms", {})
         data.setdefault("corrections", {})
+        data.setdefault("rejected", {})
         return data
 
     def _save(self, data: dict) -> None:
@@ -53,8 +56,49 @@ class PersonalDictionary:
         data = self._load()
         entry = data["terms"].setdefault(term, {"count": 0, "source": source, "added": int(time.time())})
         entry["count"] += 1
+        entry["last"] = int(time.time())
         self._save(data)
         return entry["count"] == 1
+
+    def confirm_term(self, term: str) -> None:
+        """The user confirmed a word saywhat was unsure of exactly as heard: keep it as their term,
+        so it biases recognition and is not questioned again while it stays in use."""
+        term = term.strip()
+        if not norm(term):
+            return
+        data = self._load()
+        key = next((t for t in data["terms"] if norm(t) == norm(term)), term)
+        entry = data["terms"].setdefault(key, {"count": 0, "source": "confirmed", "added": int(time.time())})
+        entry["count"] += 1
+        entry["last"] = int(time.time())
+        self._save(data)
+
+    def touch(self, heard_text: str) -> int:
+        """Reinforce personal terms heard in a dictation, so terms in active use stay ranked high
+        and ones the user stopped saying fade from the recognizer prompt (they are never deleted)."""
+        heard = f" {normalize(heard_text)} "
+        if not heard.strip():
+            return 0
+        data = self._load()
+        now, touched = int(time.time()), 0
+        for term, entry in data["terms"].items():
+            key = normalize(term)
+            if key and f" {key} " in heard:
+                entry["seen"] = entry.get("seen", 0) + 1
+                entry["last"] = now
+                touched += 1
+        if touched:
+            self._save(data)
+        return touched
+
+    @staticmethod
+    def strength(entry: dict, now: float | None = None) -> float:
+        """How strongly a term should bias recognition: uses (confirmations count double), decayed
+        by time since it was last used or confirmed."""
+        now = time.time() if now is None else now
+        last = entry.get("last", entry.get("added", now))
+        age_days = max(now - last, 0) / _DAY
+        return (2 * entry.get("count", 0) + entry.get("seen", 0)) * 0.5 ** (age_days / HALF_LIFE_DAYS)
 
     def remove_term(self, term: str) -> bool:
         data = self._load()
@@ -64,6 +108,10 @@ class PersonalDictionary:
             data["corrections"][heard].pop(term, None)
             if not data["corrections"][heard]:
                 del data["corrections"][heard]
+        for heard in list(data["rejected"]):
+            data["rejected"][heard] = [t for t in data["rejected"][heard] if norm(t) != norm(term)]
+            if not data["rejected"][heard]:
+                del data["rejected"][heard]
         self._save(data)
         return removed
 
@@ -78,6 +126,12 @@ class PersonalDictionary:
         counts[chosen.strip()] = counts.get(chosen.strip(), 0) + weight
         entry = data["terms"].setdefault(chosen.strip(), {"count": 0, "source": "learned", "added": int(time.time())})
         entry["count"] += weight
+        entry["last"] = int(time.time())
+        rejected = data["rejected"].get(key, [])
+        if chosen.strip() in rejected:  # the user now says this pair is right after all
+            rejected.remove(chosen.strip())
+            if not rejected:
+                del data["rejected"][key]
         self._save(data)
 
     def suggest_correction(self, heard: str, chosen: str) -> None:
@@ -91,6 +145,22 @@ class PersonalDictionary:
         counts[chosen.strip()] = max(counts.get(chosen.strip(), 0), 1)
         data["terms"].setdefault(chosen.strip(), {"count": 1, "source": "suggested", "added": int(time.time())})
         self._save(data)
+
+    def reject(self, heard: str, term: str) -> None:
+        """``heard`` was right where saywhat thought ``term`` was meant (the user kept the words as
+        heard, or undid an automatic correction). The pair is still offered as a choice but is never
+        applied without asking again."""
+        key = normalize(heard)
+        if not key or not term.strip() or key == normalize(term):
+            return
+        data = self._load()
+        pairs = data["rejected"].setdefault(key, [])
+        if term.strip() not in pairs:
+            pairs.append(term.strip())
+        self._save(data)
+
+    def rejected(self) -> dict[str, list[str]]:
+        return self._load()["rejected"]
 
     def corrections(self) -> dict[str, dict[str, int]]:
         return self._load()["corrections"]
@@ -107,7 +177,8 @@ class PersonalDictionary:
     # -- recognizer biasing -------------------------------------------------
     def vocabulary(self, include_seed: bool = True) -> list[tuple[str, tuple[str, ...]]]:
         """Personal terms first, then the seed lexicon, as (term, aliases)."""
-        personal = sorted(self.terms().items(), key=lambda kv: -kv[1]["count"])
+        now = time.time()
+        personal = sorted(self.terms().items(), key=lambda kv: -self.strength(kv[1], now))
         seen, out = set(), []
         for term, _ in personal:
             out.append((term, ()))
@@ -117,6 +188,7 @@ class PersonalDictionary:
         return out
 
     def prompt_terms(self, limit: int = 40) -> list[str]:
-        """Most-used personal terms, for the Whisper prompt / hotwords."""
-        ranked = sorted(self.terms().items(), key=lambda kv: -kv[1]["count"])
+        """Strongest personal terms (most used, recently), for the Whisper prompt / hotwords."""
+        now = time.time()
+        ranked = sorted(self.terms().items(), key=lambda kv: -self.strength(kv[1], now))
         return [term for term, _ in ranked[:limit]]

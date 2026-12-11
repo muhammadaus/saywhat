@@ -8,9 +8,13 @@ import re
 from .align import normalize, replacements, tokens
 from .confidence import confirmed_text
 from .runtime import Runtime
+from .spelling import parse_spelling
 
 SENTENCE_Q = "saywhat: Which did you say?"
 WORD_BY_WORD = "None of these: let me pick word by word"
+REPEAT_CHOICE = "I'll say it again"
+MAX_QUESTIONS = 5          # clarify asks at most this many questions per call
+MAX_REPEAT_WORDS = 6       # a longer recording while waiting for a repeat is a new message
 _WORD_Q = re.compile(r"^saywhat: What did you mean by '(.+)'\?$")
 _PROMPT_TERMS = 40
 MAX_TERM_CHARS = 64        # longest word-level answer saywhat will learn
@@ -32,32 +36,146 @@ def make_pre_transcription(rt: Runtime):
     return pre_transcription
 
 
+def _fixes_line(utt: dict) -> list[str]:
+    lines = []
+    learned = [a for a in utt["auto"] if not a.get("inferred")]
+    inferred = [a for a in utt["auto"] if a.get("inferred")]
+    if learned:
+        lines.append("Already corrected from what the user taught saywhat before: "
+                     + ", ".join(f'"{a["heard"]}" -> "{a["chosen"]}"' for a in learned))
+    if inferred:
+        lines.append("Corrected without asking because the evidence was strong ("
+                     + ", ".join(f'"{a["heard"]}" -> "{a["chosen"]}" ({round(a["confidence"] * 100)}%)' for a in inferred)
+                     + "). Mention these in one short line when you reply so the user can object. If the user "
+                     "says one is wrong, call `saywhat_dictionary` with action \"reject\", term=<the correction> "
+                     "and heard_as=<what was heard>, then use their wording.")
+    return lines
+
+
+def _garbled_context(utt: dict) -> str:
+    return "\n".join([
+        "[saywhat] The user's message was dictated by voice and most of it could not be made out "
+        "reliably, so do not act on it.", f'Heard (unreliable): "{utt["text"]}"',
+        "Tell the user in one short line that you could not make out most of the message, show what was "
+        "heard, and ask them to say it again (a little slower, or closer to the microphone) or type it."])
+
+
+def _unfamiliar_question(sp: dict) -> dict:
+    return {"question": word_question(sp["heard"]), "choices": [sp["heard"], REPEAT_CHOICE]}
+
+
 def _clarify_context(utt: dict) -> str:
+    ambiguous = [sp for sp in utt["spans"] if sp["kind"] == "ambiguous"]
+    unfamiliar = [sp for sp in utt["spans"] if sp["kind"] == "unfamiliar"]
     lines = ["[saywhat] The user's message was dictated by voice and speech recognition was unsure "
              "of some words. Confirm before acting on it.", f'Heard: "{utt["text"]}"']
-    if utt["auto"]:
-        lines.append("Already corrected from what the user taught saywhat before: "
-                     + ", ".join(f'"{a["heard"]}" -> "{a["chosen"]}"' for a in utt["auto"]))
+    lines += _fixes_line(utt)
     lines.append("Uncertain words (recognizer confidence, then candidates best first):")
     for n, sp in enumerate(utt["spans"], 1):
-        cands = " | ".join(c["text"] for c in sp["candidates"])
-        lines.append(f'  {n}. "{sp["heard"]}" ({round(sp["p"] * 100)}%): {cands}')
-    sentence = {"question": SENTENCE_Q, "choices": utt["readings"] + [WORD_BY_WORD]}
-    words = [{"question": word_question(sp["heard"]), "choices": [c["text"] for c in sp["candidates"]]}
-             for sp in utt["spans"][:5]]
+        if sp["kind"] == "unfamiliar":
+            lines.append(f'  {n}. "{sp["heard"]}" ({round(sp["p"] * 100)}%): nothing similar is known; ask the user')
+        else:
+            cands = " | ".join(c["text"] for c in sp["candidates"])
+            lines.append(f'  {n}. "{sp["heard"]}" ({round(sp["p"] * 100)}%): {cands}')
+    first = []
+    if ambiguous:
+        first.append({"question": SENTENCE_Q, "choices": utt["readings"] + [WORD_BY_WORD]})
+    first += [_unfamiliar_question(sp) for sp in unfamiliar][:MAX_QUESTIONS - len(first)]
+    lines += ["Before doing anything else, call the `clarify` tool with exactly:",
+              "  questions=" + json.dumps(first, ensure_ascii=False)]
+    if ambiguous:
+        words = [{"question": word_question(sp["heard"]), "choices": [c["text"] for c in sp["candidates"]]}
+                 for sp in ambiguous[:MAX_QUESTIONS]]
+        lines += [
+            "- If the sentence answer is one of the sentences, or a sentence the user typed, treat it as the "
+            "user's real message and carry on with that.",
+            f'- If the sentence answer is "{WORD_BY_WORD}", call `clarify` once more with exactly:',
+            "  questions=" + json.dumps(words, ensure_ascii=False),
+            "  then rebuild the sentence from the answers, repeat it back in one short line, and carry on."]
+    if unfamiliar:
+        lines += [
+            "- The questions about single words are words saywhat could not match to anything. The user may "
+            "pick the word as heard, type the right word, or spell it (for example \"k-u-b-e-c-t-l\") under "
+            "Other. Put each answer in place of that word.",
+            f'- If a word answer is "{REPEAT_CHOICE}", ask the user to record just that word again with voice '
+            "mode, or to spell it out letter by letter, and wait. Do not act on the message yet: saywhat will "
+            "tell you what it heard in the next recording."]
     lines += [
-        "Before doing anything else, call the `clarify` tool with exactly:",
-        "  questions=" + json.dumps([sentence], ensure_ascii=False),
-        "- If the answer is one of the sentences, or a sentence the user typed, treat it as the user's "
-        "real message and carry on with that.",
-        f'- If the answer is "{WORD_BY_WORD}", call `clarify` once more with exactly:',
-        "  questions=" + json.dumps(words, ensure_ascii=False),
-        "  then rebuild the sentence from the answers, repeat it back in one short line, and carry on.",
+        "Once the words are settled, repeat the full message back in one short line and carry on.",
         "Keep the question texts exactly as given: saywhat learns the user's vocabulary from these answers. "
         "You may reorder the sentence choices only if conversation context makes the first one clearly wrong.",
-        "If clarify is unavailable (an unattended run), act on the first sentence and say you assumed it.",
+        "If clarify is unavailable (an unattended run), act on the first sentence (or the words as heard) "
+        "and say you assumed it.",
     ]
     return "\n".join(lines)
+
+
+def _meant(utt: dict, answers: dict[str, str]) -> str:
+    """The message the user confirmed: their chosen sentence with word answers patched in, or the
+    words rebuilt from the answers."""
+    sentence = utt.get("sentence_answer")
+    if not sentence:
+        return confirmed_text(utt, answers)
+    for heard_key, chosen in answers.items():
+        heard = next((sp["heard"] for sp in utt["spans"] if normalize(sp["heard"]) == heard_key), None)
+        if heard and normalize(heard) != normalize(chosen):
+            sentence = re.sub(rf"(?<![\w-]){re.escape(heard)}(?![\w-])", lambda _m: chosen, sentence,
+                              count=1, flags=re.IGNORECASE)
+    return sentence
+
+
+def _resolve(rt: Runtime, utt: dict) -> None:
+    answers = utt.get("answers") or {}
+    if answers or utt.get("sentence_answer"):
+        meant = _meant(utt, answers)
+        # Re-review what the user actually meant, replacing the review of what was heard
+        # (same utterance id, so PromptLog swaps rather than appends).
+        rt.mark(utt, confirmed_text=meant)
+        rt.coach(meant, utterance=utt)
+    rt.mark(utt, resolved=True, awaiting_repeat=None)
+    stats = rt.store.get("stats", None) or {}
+    stats["clarified"] = stats.get("clarified", 0) + 1
+    rt.store.set("stats", stats)
+
+
+def _handle_repeat(rt: Runtime, orig: dict, new: dict) -> dict | None:
+    """The user said an unclear word again (or spelled it) after choosing REPEAT_CHOICE."""
+    spelled = parse_spelling(new["raw_text"])
+    if spelled is None and len(tokens(new["raw_text"])) > MAX_REPEAT_WORDS:
+        rt.mark(orig, awaiting_repeat=None, resolved=True)  # they moved on to a new message
+        return None
+    key = orig["awaiting_repeat"]
+    heard = next((sp["heard"] for sp in orig["spans"] if normalize(sp["heard"]) == key), None)
+    rt.mark(new, consumed=True, resolved=True, repeat_of=orig["id"])
+    if heard is None:
+        rt.mark(orig, awaiting_repeat=None)
+        return None
+    said = spelled or new["text"].strip().strip(",.!?;:\"'")
+    clear = spelled is not None or (not new["spans"] and not new.get("garbled")
+                                    and min((w["p"] for w in new["words"]), default=0) >= rt.setting("threshold"))
+    if not clear or not said or len(said) > MAX_TERM_CHARS:
+        # Still not clear: let the user choose between the two hearings, or type / spell it.
+        rt.mark(orig, awaiting_repeat=None)
+        choices = [c for c in dict.fromkeys([said, heard]) if c]
+        return {"context": (
+            f'[saywhat] This voice message is the user saying "{heard}" again (from their previous message), '
+            f'not a new request, and it is still unclear: this time saywhat heard "{new["text"]}". Call '
+            "`clarify` with exactly:\n  questions="
+            + json.dumps([{"question": word_question(heard), "choices": choices}], ensure_ascii=False)
+            + "\nTell the user they can also type the word or spell it under Other. Then repeat the full "
+              "message back in one short line and carry on with it.")}
+    if normalize(said) != key:
+        rt.dictionary.record_correction(heard, said)
+    else:
+        rt.dictionary.confirm_term(heard)
+    answers = dict(orig.get("answers") or {}, **{key: said})
+    rt.mark(orig, answers=answers)
+    _resolve(rt, orig)
+    how = "spelled out" if spelled else "said again"
+    return {"context": (
+        f'[saywhat] This voice message is the user saying "{heard}" again (from their previous message), '
+        f'not a new request. They {how}: "{said}". Their message is: "{orig["confirmed_text"]}". Repeat it '
+        "back in one short line and carry on with it.")}
 
 
 def make_pre_llm_call(rt: Runtime):
@@ -73,26 +191,55 @@ def make_pre_llm_call(rt: Runtime):
                 f'[saywhat practice] The user is practising saying: "{target}". This voice message is a '
                 "practice attempt, not a request: do not act on its content. Call `saywhat_practice` with "
                 'action "score" now, then coach them briefly on the words it flags.')}
+        waiting = rt.awaiting_repeat()
+        if waiting is not None and waiting is not utt:
+            out = _handle_repeat(rt, waiting, utt)
+            if out is not None:
+                return out
         rt.mark(utt, consumed=True)
+        if utt.get("garbled"):
+            rt.mark(utt, resolved=True)
+            return {"context": _garbled_context(utt)}
         rt.coach(user_message, utterance=utt)  # reviewed for later coaching; the turn is untouched
         if not utt["spans"]:
             rt.mark(utt, resolved=True)
             if utt["auto"]:
-                fixes = ", ".join(f'"{a["heard"]}" -> "{a["chosen"]}"' for a in utt["auto"])
-                return {"context": f"[saywhat] Dictated by voice; applied corrections the user taught before: {fixes}."}
+                return {"context": "\n".join(["[saywhat] Dictated by voice."] + _fixes_line(utt))}
             return None
         return {"context": _clarify_context(utt)}
     return pre_llm_call
 
 
+def _span_choice(sp: dict, pairs: list[tuple[str, str]]) -> str:
+    """What the user's chosen sentence has where this span was heard."""
+    mine = {normalize(t) for t in tokens(sp["heard"])}
+    for heard, chosen in pairs:
+        if {normalize(t) for t in tokens(heard)} & mine:
+            return chosen
+    return sp["heard"]
+
+
+def _learn_outcome(rt: Runtime, sp: dict, chosen: str) -> None:
+    """Calibrate the best guess against the user's answer; remember a kept word as not-that-term."""
+    if sp["kind"] != "ambiguous" or "confidence" not in sp:
+        return
+    top = sp["candidates"][0]["text"]
+    rt.calibrator.record(sp["confidence"], normalize(chosen) == normalize(top))
+    if normalize(chosen) == normalize(sp["heard"]) and normalize(top) != normalize(sp["heard"]):
+        rt.dictionary.reject(sp["heard"], top)
+
+
 def _learn_from_sentence(rt: Runtime, utt: dict, answer: str) -> int:
     """Learn the span-level differences between what was heard and the sentence the user chose."""
     flagged = {normalize(t) for sp in utt["spans"] for t in tokens(sp["heard"])}
+    pairs = replacements(utt["text"], answer)
     learned = 0
-    for heard, chosen in replacements(utt["text"], answer):
+    for heard, chosen in pairs:
         if {normalize(t) for t in tokens(heard)} & flagged:
             rt.dictionary.record_correction(heard, chosen)
             learned += 1
+    for sp in utt["spans"]:
+        _learn_outcome(rt, sp, _span_choice(sp, pairs))
     return learned
 
 
@@ -110,40 +257,46 @@ def make_post_tool_call(rt: Runtime):
             return None
         # Only words saywhat itself flagged can be taught; a question naming anything else
         # (a drifting or prompt-injected model) must not write to the persistent dictionary.
-        flagged = {normalize(sp["heard"]): sp["heard"] for sp in utt["spans"]}
-        done = False
-        word_answers: dict[str, str] = {}
+        spans = {normalize(sp["heard"]): sp for sp in utt["spans"]}
+        done = repeat = False  # repeat: still waiting on the user (a re-recording or word questions)
+        word_answers: dict[str, str] = dict(utt.get("answers") or {})
         for resp in ours:
             answer = resp.get("user_response")
             if resp.get("status") != "answered" or not isinstance(answer, str) or not answer.strip():
                 continue
             answer = answer.strip()
             if resp["question"] == SENTENCE_Q:
-                if answer == WORD_BY_WORD or len(answer) > MAX_SENTENCE_CHARS:
+                if answer == WORD_BY_WORD:
+                    repeat = True  # word questions follow in a second call: not settled yet
+                    continue
+                if len(answer) > MAX_SENTENCE_CHARS:
                     continue
                 _learn_from_sentence(rt, utt, answer)
-                rt.mark(utt, confirmed_text=answer)
-                rt.coach(answer, utterance=utt)  # re-review what the user actually meant
+                rt.mark(utt, sentence_answer=answer)
                 done = True
                 continue
             m = _WORD_Q.match(resp["question"])
-            heard = flagged.get(normalize(m.group(1))) if m else None
-            if heard is None or len(answer) > MAX_TERM_CHARS:
+            sp = spans.get(normalize(m.group(1))) if m else None
+            if sp is None:
                 continue
+            if answer == REPEAT_CHOICE:
+                rt.mark(utt, awaiting_repeat=normalize(sp["heard"]))
+                repeat = True
+                continue
+            answer = parse_spelling(answer) or answer
+            if len(answer) > MAX_TERM_CHARS:
+                continue
+            heard = sp["heard"]
             if normalize(heard) != normalize(answer):
                 rt.dictionary.record_correction(heard, answer)
+            elif sp["kind"] == "unfamiliar":
+                rt.dictionary.confirm_term(heard)  # a new word the user really said: learn it
+            _learn_outcome(rt, sp, answer)
             word_answers[normalize(heard)] = answer
             done = True  # a same-word answer confirms it was heard right
-        if done:
-            if word_answers and not utt.get("confirmed_text"):
-                # Word-by-word answers: rebuild the sentence and re-review it, replacing the review
-                # of what was heard (same utterance id, so PromptLog swaps rather than appends).
-                meant = confirmed_text(utt, word_answers)
-                rt.mark(utt, confirmed_text=meant)
-                rt.coach(meant, utterance=utt)
-            rt.mark(utt, resolved=True)
-            stats = rt.store.get("stats", None) or {}
-            stats["clarified"] = stats.get("clarified", 0) + 1
-            rt.store.set("stats", stats)
+        if word_answers:
+            rt.mark(utt, answers=word_answers)
+        if done and not repeat:
+            _resolve(rt, utt)
         return None
     return post_tool_call
