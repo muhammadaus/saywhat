@@ -136,10 +136,17 @@ A fix the *model* teaches is offered first but only becomes automatic once you c
   the system player (`afplay`, `ffplay`, `paplay` or `aplay`) as a short detached process. On
   gateway hosts (Telegram, Discord, …) nothing is played on the server; the agent attaches the audio
   to its reply instead.
-- **Stored data** (profile-scoped, in Hermes `plugin-data`): your dictionary and learned
-  mishearings, the most recent transcript with word timings (never audio), practice scores,
-  hardest words, and prompt-coaching scores and habit names for your last 50 prompts (the text of
-  only the most recent prompt is kept). `/saywhat coach clear` deletes the prompt history. Remove a term with `/saywhat forget`.
+- **Profile-specific voice learning** (in that profile's Hermes `plugin-data`): your dictionary and
+  learned mishearings, the most recent transcript with word timings (never audio), practice scores,
+  and hardest words. This lets each agent adapt to the vocabulary and accent habits relevant to its
+  own work without leaking them into other profiles.
+- **Shared prompt reflection** (one local user-level file at
+  `~/.hermes/plugin-data/saywhat/shared-coaching.json`): prompt-coaching scores and habit names for
+  your last 50 prompts across all profiles. Voice/dictated and typed prompts are kept as separate
+  sources in that reflection, so the summary can distinguish general prompting habits from voice
+  activity. Only the text of the most recent prompt is kept. `/saywhat coach clear` clears this
+  shared coaching history for every profile. Set `HERMES_SAYWHAT_SHARED_COACHING_PATH` to relocate
+  the shared local file.
 - **Files read:** only an `audio_path` you or the agent pass to `saywhat_practice`, and only if it
   is an existing local audio file. URLs and other FFmpeg inputs are refused.
 - No credentials, no telemetry, no shell commands besides the audio player above.

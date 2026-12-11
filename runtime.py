@@ -37,11 +37,13 @@ DEFAULTS: dict[str, Any] = {
 
 
 class Runtime:
-    def __init__(self, store, get_setting: Callable[[str, Any], Any]):
+    def __init__(self, store, get_setting: Callable[[str, Any], Any], coaching_store=None):
         self.store = store
         self._get_setting = get_setting
         self.dictionary = PersonalDictionary(store)
-        self.prompts = PromptLog(store)
+        # Recognition learning is profile-local; prompting habits are intentionally shared
+        # across the user's profiles when a shared coaching store is supplied.
+        self.prompts = PromptLog(coaching_store or store)
         self._recent: deque[dict] = deque(maxlen=8)
         self._lock = threading.Lock()
 

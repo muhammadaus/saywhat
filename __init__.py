@@ -11,6 +11,7 @@ asks for afterwards.
 from . import hooks, schemas
 from .provider import Recognizer, SaywhatTranscriptionProvider, transcribe_utterance
 from .runtime import Runtime
+from .shared_state import SharedCoachingStore
 from .tools import Tools
 
 TOOLSET = "saywhat"
@@ -30,7 +31,7 @@ class _LazyState:
 
 
 def register(ctx, **kwargs):
-    rt = Runtime(_LazyState(ctx), ctx.get_config)
+    rt = Runtime(_LazyState(ctx), ctx.get_config, coaching_store=SharedCoachingStore())
     recognizer = Recognizer()
     ctx.register_transcription_provider(SaywhatTranscriptionProvider(rt, recognizer))
 

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import re
 import time
+from contextlib import nullcontext
 from itertools import pairwise
 
 from .align import norm, tokens
@@ -277,43 +278,49 @@ class PromptLog:
     def __init__(self, store):
         self._store = store
 
+    def _transaction(self):
+        """Use an atomic update when the backing store supports one."""
+        return getattr(self._store, "transaction", nullcontext)()
+
     def record(self, review: dict, text: str, source: str, utterance_id: str | None = None) -> None:
-        reviews = self._store.get(_REVIEWS_KEY, None) or []
-        habits = self._store.get(_HABITS_KEY, None) or {}
-        last = self._store.get(_LAST_KEY, None)
-        keys = [h["habit"] for h in review["habits"]]
-        entry = {"ts": int(time.time()), "score": review["score"], "habits": keys, "source": source,
-                 **({"utterance": utterance_id} if utterance_id else {})}
-        if utterance_id and last and last.get("utterance") == utterance_id and reviews:
-            # The same dictation, re-reviewed after the user confirmed what they actually said.
-            for k in reviews[-1]["habits"]:
-                if habits.get(k):
-                    habits[k] -= 1
-            reviews[-1] = entry
-        else:
-            reviews = (reviews + [entry])[-_MAX_REVIEWS:]
-        for k in keys:
-            habits[k] = habits.get(k, 0) + 1
-        self._store.set(_REVIEWS_KEY, reviews)
-        self._store.set(_HABITS_KEY, {k: v for k, v in habits.items() if v > 0})
-        self._store.set(_LAST_KEY, {**review, "text": text, "source": source, "ts": entry["ts"],
-                                    **({"utterance": utterance_id} if utterance_id else {})})
+        with self._transaction():
+            reviews = self._store.get(_REVIEWS_KEY, None) or []
+            habits = self._store.get(_HABITS_KEY, None) or {}
+            last = self._store.get(_LAST_KEY, None)
+            keys = [h["habit"] for h in review["habits"]]
+            entry = {"ts": int(time.time()), "score": review["score"], "habits": keys, "source": source,
+                     **({"utterance": utterance_id} if utterance_id else {})}
+            if utterance_id and last and last.get("utterance") == utterance_id and reviews:
+                # The same dictation, re-reviewed after the user confirmed what they actually said.
+                for k in reviews[-1]["habits"]:
+                    if habits.get(k):
+                        habits[k] -= 1
+                reviews[-1] = entry
+            else:
+                reviews = (reviews + [entry])[-_MAX_REVIEWS:]
+            for k in keys:
+                habits[k] = habits.get(k, 0) + 1
+            self._store.set(_REVIEWS_KEY, reviews)
+            self._store.set(_HABITS_KEY, {k: v for k, v in habits.items() if v > 0})
+            self._store.set(_LAST_KEY, {**review, "text": text, "source": source, "ts": entry["ts"],
+                                        **({"utterance": utterance_id} if utterance_id else {})})
 
     def last(self) -> dict | None:
         return self._store.get(_LAST_KEY, None)
 
     def record_nuance(self, tags) -> list[str]:
         """Attach the agent's nuance read (known tags only) to the latest review; replaces an earlier read."""
-        last = self._store.get(_LAST_KEY, None)
-        reviews = self._store.get(_REVIEWS_KEY, None) or []
-        if not last or not reviews:
-            return []
-        kept = list(dict.fromkeys(t for t in (tags or []) if isinstance(t, str) and t in NUANCE_TAGS))
-        last["nuance"] = [{"tag": t, "level": NUANCE_TAGS[t][0], "label": NUANCE_TAGS[t][1]} for t in kept]
-        reviews[-1]["nuance"] = kept
-        self._store.set(_LAST_KEY, last)
-        self._store.set(_REVIEWS_KEY, reviews)
-        return kept
+        with self._transaction():
+            last = self._store.get(_LAST_KEY, None)
+            reviews = self._store.get(_REVIEWS_KEY, None) or []
+            if not last or not reviews:
+                return []
+            kept = list(dict.fromkeys(t for t in (tags or []) if isinstance(t, str) and t in NUANCE_TAGS))
+            last["nuance"] = [{"tag": t, "level": NUANCE_TAGS[t][0], "label": NUANCE_TAGS[t][1]} for t in kept]
+            reviews[-1]["nuance"] = kept
+            self._store.set(_LAST_KEY, last)
+            self._store.set(_REVIEWS_KEY, reviews)
+            return kept
 
     def summary(self, recent: int = 20) -> dict:
         reviews = self._store.get(_REVIEWS_KEY, None) or []
@@ -345,5 +352,6 @@ class PromptLog:
                 "change": change, "trend": scores[-10:], "recurring": recurring[:5]}
 
     def clear(self) -> None:
-        for key in (_REVIEWS_KEY, _HABITS_KEY, _LAST_KEY):
-            self._store.set(key, None)
+        with self._transaction():
+            for key in (_REVIEWS_KEY, _HABITS_KEY, _LAST_KEY):
+                self._store.set(key, None)
