@@ -3,7 +3,9 @@
 A local faster-whisper STT provider measures per-word confidence. When a dictated
 message has words it is unsure of, the agent offers sentence-level then word-level
 choices (via ``clarify``) before acting, and every answer teaches a personal
-dictionary. A practice mode scores how clearly the user is understood. Prompt coaching
+dictionary. A practice mode scores how clearly the user is understood and, with the optional
+Allosaurus phone recognizer and eSpeak NG, which sounds, stresses and intonation came out
+differently. Prompt coaching
 reviews how each sent prompt was phrased (word choice and the whole prompt), for feedback the user
 asks for afterwards.
 """
@@ -39,7 +41,8 @@ def register(ctx, **kwargs):
     ctx.register_hook("pre_llm_call", hooks.make_pre_llm_call(rt))
     ctx.register_hook("post_tool_call", hooks.make_post_tool_call(rt))
 
-    tools = Tools(rt, lambda path: transcribe_utterance(rt, recognizer, path), ctx.dispatch_tool)
+    tools = Tools(rt, lambda path, target=None: transcribe_utterance(rt, recognizer, path, target=target),
+                  ctx.dispatch_tool)
     ctx.register_tool(name="saywhat_practice", toolset=TOOLSET, schema=schemas.PRACTICE,
                       handler=tools.practice, emoji="🎙️")
     ctx.register_tool(name="saywhat_progress", toolset=TOOLSET, schema=schemas.PROGRESS,

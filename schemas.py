@@ -11,13 +11,18 @@ PRACTICE = {
         "recording is a practice attempt. action 'score' scores the latest recording (or audio_path) "
         "against the sentence: per-word verdicts (clear / unclear / misheard / missed), concrete tips, "
         "a 0-100 clarity score and the change since the last attempt, and it plays a slow model of the "
-        "problem words. action 'stop' ends practice and summarises progress. Use when the user wants to "
+        "problem words. With the optional engines installed it also reports sounds that came out "
+        "differently (phone level), misplaced word stress, intonation (flat melody, rising or falling "
+        "ending) and pace, with a separate pronunciation score. action 'review' gives that sound, "
+        "stress and intonation feedback for the latest recording (practice, or everyday dictation "
+        "when enabled), e.g. when the user asks how something sounded. action 'stop' ends practice "
+        "and summarises progress. Use when the user wants to "
         "practise pronunciation or check how clearly a phrase comes across. For how a prompt was phrased "
         "(word choice, structure), use saywhat_prompt_coach instead."),
     "parameters": {
         "type": "object",
         "properties": {
-            "action": {"type": "string", "enum": ["start", "score", "stop"]},
+            "action": {"type": "string", "enum": ["start", "score", "review", "stop"]},
             "text": {"type": "string", "description": "The sentence the user means to say (required for start)."},
             "audio_path": {"type": "string",
                            "description": "Optional local audio file to score instead of the latest voice recording."},
@@ -30,7 +35,8 @@ PROGRESS = {
     "name": "saywhat_progress",
     "description": (
         "The user's speaking profile from saywhat: practised phrases with score trends, the words they "
-        "most often aren't understood on, the vocabulary saywhat has learned, and mishearings it now "
+        "most often aren't understood on, the sounds and word stress that keep coming out "
+        "differently, the vocabulary saywhat has learned, and mishearings it now "
         "corrects automatically. Use when the user asks how their speaking or dictation is improving. "
         "Prompt phrasing is separate: saywhat_prompt_coach action 'summary'."),
     "parameters": {"type": "object", "properties": {}},

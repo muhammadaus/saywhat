@@ -190,7 +190,7 @@ def make_pre_llm_call(rt: Runtime):
             return {"context": (
                 f'[saywhat practice] The user is practising saying: "{target}". This voice message is a '
                 "practice attempt, not a request: do not act on its content. Call `saywhat_practice` with "
-                'action "score" now, then coach them briefly on the words it flags.')}
+                'action "score" now, then coach them briefly on the words (and any sounds, stress or intonation) it flags.')}
         waiting = rt.awaiting_repeat()
         if waiting is not None and waiting is not utt:
             out = _handle_repeat(rt, waiting, utt)

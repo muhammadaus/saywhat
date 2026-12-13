@@ -54,6 +54,7 @@ automatic corrections were undone.
 | **`pre_llm_call` hook** | When your message is a fresh dictation with uncertain words, tells the agent to confirm via `clarify` first: sentence choices, then word choices. Typed messages and confident dictation pass through untouched. |
 | **`post_tool_call` hook** | Reads your `clarify` answers and learns *heard → meant* pairs. It only learns about words saywhat itself flagged, so a confused or prompt-injected model can't rewrite your dictionary. |
 | **Practice mode** | Say a sentence you want to get across. saywhat compares what you meant with what a *neutral* listener (no personal vocabulary) heard, gives word-by-word verdicts and concrete tips ("spell it out: E. K. S."; "the 'pg' sound didn't come through"), plays a slow model pronunciation, and tracks your score across attempts. |
+| **Pronunciation analysis** (optional) | Below the word level. [Allosaurus](https://github.com/xinjli/allosaurus) recognizes the *phones* you actually produced, [eSpeak NG](https://github.com/espeak-ng/espeak-ng) gives the phones the sentence calls for, and a feature-weighted alignment points at the sounds that came out differently ("'th' as in think came out closer to 's' as in sip: let the tongue rest lightly between the teeth"). Pitch, loudness and timing (Praat via `praat-parselmouth`, or a built-in numpy tracker) check **word stress** (which syllable stood out), **intonation** (a flat melody, a question that should rise, a statement that should fall) and **pace**. All on CPU, all local. |
 | **Prompt coaching** | After a prompt is sent (typed or dictated), saywhat reviews how it was *phrased*, at two levels. **Word level**: fuzzy verbs ("handle", "look into"), vague amounts and times ("a bit faster", "soon"), minimizers ("just", "quick"), absolutes, hedges, apologies, vague references, fillers. **Whole prompt**: is there a clear ask and does it come first, one instruction per sentence, steps and constraints stated, restarts, stopping to think mid-sentence. This local review is plain heuristics and **never interrupts the turn**. When you ask for coaching, your agent's model adds the nuance a rule can't catch (tone, connotation, unsaid assumptions, mixed goals) and shows a rewrite. |
 | **Personal dictionary** | Terms you use, mishearings you taught, words you confirmed, and pairs you said were wrong. Terms are ranked by use and recency (a 90-day half-life), and are reinforced each time they are heard in your dictation, so the recognizer hints follow what you say now; terms you stopped using fade from the hints but are never deleted. |
 | **Speaking profile** | Practice history and your hardest words. Those words feed back into everyday dictation, so recognition adapts to *your* accent instead of asking you to lose it. |
@@ -85,6 +86,34 @@ The first transcription downloads the Whisper model you choose (`base` by defaul
 You can also just ask: *"I want to practise saying 'PostgreSQL replication slot'"* (the
 `saywhat_practice` tool).
 
+**Sounds, stress and intonation.** Install the optional pieces and practice feedback goes below the
+word level:
+
+```bash
+pip install allosaurus praat-parselmouth     # into the Python Hermes runs on (praat-parselmouth is optional)
+brew install espeak-ng                        # or: apt install espeak-ng / winget install espeak-ng
+```
+
+Each practice attempt then also reports a *pronunciation score* (the share of expected sounds that
+came out right, separate from the clarity score), the one or two sounds per word that came out
+differently with a mouth-position tip, a syllable stressed in the wrong place ("TO-day" for
+"to-DAY"), and whether the melody was flat, the ending rose or fell as the sentence calls for, and
+the pace. Ask *"how did that sound?"* after any recording for the same review
+(`saywhat_practice` action `review`). Set `pronunciation_analysis` to `all` to analyze everyday
+dictation too, in the background against what was transcribed, so recurring sound habits build up
+in your speaking profile without slowing the conversation.
+
+Without Allosaurus or eSpeak, saywhat works as before and still checks intonation and pace with
+numpy; `/saywhat` shows what is installed.
+
+The phone recognizer is an automatic listener and can be wrong, so saywhat stays conservative: a
+sound is only called out when the recognizer was confident it heard a *different* sound (a near-tie
+with the right sound counts as right), dropped sounds only count where recognition also struggled
+with that word, and normal accent variation is left alone (weak vowels, diphthong glides, a dropped
+"r" after a vowel, an American flapped "t"). The reference accent is `en-us` by default; set
+`reference_accent` to `en-gb` (or any eSpeak voice) to compare against another. The thresholds have
+not yet been benchmarked on a corpus of real learner speech.
+
 **Prompt coaching** (after the fact, never mid-conversation):
 
 ```
@@ -105,7 +134,7 @@ checks still apply only to dictation: typed messages are never questioned or cor
 | You want to know… | Feature | Ask with |
 |---|---|---|
 | Did it hear the right words? | Recognition + dictionary | automatic `clarify` questions, `/saywhat teach` |
-| Do I pronounce this clearly? | Practice | `/saywhat practice <sentence>` |
+| Do I pronounce this clearly? Which sounds, stress or intonation are off? | Practice | `/saywhat practice <sentence>`, "how did that sound?" |
 | Did I phrase my request well? | Prompt coaching | `/saywhat coach`, "how could I have phrased that better?" |
 
 Coaching reviews the text you finally meant (after any `clarify` answer), never comments on
@@ -144,12 +173,16 @@ A fix the *model* teaches is offered first but only becomes automatic once you c
 | `max_candidates` | `4` | choices per uncertain word |
 | `match_window_seconds` | `300` | how long a recording stays matched to your next message |
 | `coach_prompts` | `all` | review sent prompts for later coaching: `all` (typed and dictated), `voice` (dictated only), `off` |
+| `pronunciation_analysis` | `practice` | sound, stress and intonation analysis: `practice` (practice attempts), `all` (also everyday dictation, in the background), `off` |
+| `reference_accent` | `en-us` | eSpeak voice for the reference pronunciation of English, e.g. `en-gb`; other languages use the `language` setting |
 
 ## Privacy and what it touches
 
 - **Audio stays local.** Transcription runs on your machine with faster-whisper. saywhat makes no
   network calls of its own. On first use, faster-whisper downloads the model you picked from
-  Hugging Face (`huggingface.co`) into the Hugging Face cache.
+  Hugging Face (`huggingface.co`) into the Hugging Face cache. If you install Allosaurus, its first
+  use downloads its phone model (a few hundred MB with PyTorch already installed by pip) from the
+  Allosaurus GitHub releases into its package folder. Pronunciation analysis itself runs offline.
 - **Prompt coaching asks your LLM only when you ask for coaching.** The nuance read sends your last
   prompt and its local review to the model Hermes already uses; nothing is sent after ordinary prompts.
 - **Dictated turns carry extra context to your LLM.** For an uncertain dictation, the confidence
@@ -174,7 +207,11 @@ A fix the *model* teaches is offered first but only becomes automatic once you c
   the shared local file.
 - **Files read:** only an `audio_path` you or the agent pass to `saywhat_practice`, and only if it
   is an existing local audio file. URLs and other FFmpeg inputs are refused.
-- No credentials, no telemetry, no shell commands besides the audio player above.
+- **Pronunciation analysis** keeps only findings (which sounds, stress and melody, and counts of the
+  sounds that keep coming out differently), never audio. A temporary 16 kHz WAV is written for the
+  phone recognizer and deleted right after.
+- No credentials, no telemetry, no shell commands besides the audio player above and, when it is
+  installed, `espeak-ng` (run with the practice sentence's words to look up their pronunciation).
 
 ## Development
 
@@ -186,7 +223,9 @@ hermes plugins validate . --install-deps
 ```
 
 `tests/test_provider_audio.py` synthesizes real speech with macOS `say` and runs it through
-faster-whisper. It skips elsewhere.
+faster-whisper. It skips elsewhere. `tests/test_pronunciation.py` runs without the optional engines;
+its end-to-end test runs when `allosaurus` and `espeak-ng` are installed
+(`pip install -e '.[pronunciation]'`).
 
 ## License
 

@@ -11,9 +11,13 @@ from difflib import SequenceMatcher
 
 from .align import norm, normalize, opcodes, tokens
 from .phonetics import is_acronym, letters, skeleton, similarity
+from .phonemes import label
 
 _HISTORY_KEY = "practice_history"
 _TROUBLE_KEY = "trouble_words"
+_SOUNDS_KEY = "trouble_sounds"
+_STRESS_KEY = "stress_misses"
+_MAX_SOUNDS = 60
 _MAX_ATTEMPTS = 50
 _MAX_PHRASES = 100
 
@@ -79,6 +83,74 @@ def score_attempt(target: str, words: list[dict], threshold: float) -> dict:
             "focus": [v["word"] for v in verdicts if v["verdict"] != "clear"]}
 
 
+def add_pronunciation(attempt: dict, pron: dict | None) -> dict:
+    """Fold a pronunciation analysis (``pronunciation.PronunciationAnalyzer``) into a scored attempt:
+    phone and stress findings per word, plus the sentence's intonation and pace. The clarity score
+    is left as it was; ``pronunciation_score`` is the share of expected sounds that came out right."""
+    from .pronunciation import feedback
+    if not pron or normalize(pron.get("text", "")) != normalize(attempt["target"]):
+        return attempt
+    phone_words = pron.get("words") or []
+    stress = {normalize(s["word"]): s for s in pron.get("stress") or [] if not s["ok"]}
+    sound_focus = []
+    for k, verdict in enumerate(attempt["words"]):
+        rec = phone_words[k] if k < len(phone_words) and norm(phone_words[k]["word"]) == norm(verdict["word"]) else None
+        # Unsure phone findings only count where recognition also struggled with the word.
+        issues = [i for i in (rec or {}).get("issues", [])
+                  if i.get("confidence") != "low" or verdict["verdict"] != "clear"]
+        if issues:
+            verdict["sounds"] = [{"expected": i["say"], "heard": label(i["heard"]) if i["heard"] else None,
+                                  "tip": i["tip"]} for i in issues[:2]]
+        s = stress.pop(normalize(verdict["word"]), None)
+        if s:
+            verdict["stress"] = (f"stress syllable {s['expected_syllable']} of {s['syllables']}, "
+                                 f"not {s['strongest_syllable']}")
+        if "sounds" in verdict or "stress" in verdict:
+            sound_focus.append(verdict["word"])
+    attempt["pronunciation_score"] = pron.get("phoneme_accuracy")
+    attempt["sound_focus"] = sound_focus
+    if pron.get("intonation"):
+        attempt["intonation"] = pron["intonation"]
+    attempt["pronunciation_feedback"] = feedback(pron)
+    if pron.get("install"):
+        attempt["pronunciation_unavailable"] = pron["install"]
+    return attempt
+
+
+def tally_sounds(store, pron: dict | None) -> None:
+    """Count which sounds and stress patterns keep coming out differently, across practice and
+    (with pronunciation_analysis "all") everyday dictation."""
+    if not pron:
+        return
+    sounds = store.get(_SOUNDS_KEY, None) or {}
+    for w in pron.get("words") or []:
+        for i in (i for i in w["issues"] if i.get("confidence") != "low"):
+            key = f'{i["expected"]}>{i["heard"] or "-"}'
+            entry = sounds.setdefault(key, {"expected": i["expected"], "heard": i["heard"], "times": 0, "words": []})
+            entry["times"] += 1
+            entry["words"] = ([w["word"]] + [x for x in entry["words"] if x != w["word"]])[:5]
+    if len(sounds) > _MAX_SOUNDS:
+        for key in sorted(sounds, key=lambda k: sounds[k]["times"])[:len(sounds) - _MAX_SOUNDS]:
+            sounds.pop(key)
+    store.set(_SOUNDS_KEY, sounds)
+    misses = [s["word"] for s in pron.get("stress") or [] if not s["ok"]]
+    if misses:
+        stress = store.get(_STRESS_KEY, None) or {}
+        for word in misses:
+            stress[word] = stress.get(word, 0) + 1
+        store.set(_STRESS_KEY, stress)
+
+
+def sound_profile(store) -> dict:
+    sounds = store.get(_SOUNDS_KEY, None) or {}
+    top = sorted(sounds.values(), key=lambda e: -e["times"])[:10]
+    stress = store.get(_STRESS_KEY, None) or {}
+    return {"trouble_sounds": [{"sound": label(e["expected"]),
+                                "comes_out_as": label(e["heard"]) if e["heard"] else "dropped",
+                                "times": e["times"], "in_words": e["words"]} for e in top],
+            "stress_misses": [{"word": w, "times": n} for w, n in sorted(stress.items(), key=lambda kv: -kv[1])[:10]]}
+
+
 class PracticeLog:
     """Attempt history per phrase and a running tally of trouble words: the speaking profile."""
 
@@ -90,8 +162,10 @@ class PracticeLog:
         key = normalize(attempt["target"])
         runs = history.setdefault(key, {"target": attempt["target"], "attempts": []})
         previous = runs["attempts"][-1]["score"] if runs["attempts"] else None
-        runs["attempts"] = (runs["attempts"] + [{"ts": int(time.time()), "score": attempt["score"],
-                                                 "focus": attempt["focus"]}])[-_MAX_ATTEMPTS:]
+        entry = {"ts": int(time.time()), "score": attempt["score"], "focus": attempt["focus"]}
+        if attempt.get("pronunciation_score") is not None:
+            entry["pronunciation"] = attempt["pronunciation_score"]
+        runs["attempts"] = (runs["attempts"] + [entry])[-_MAX_ATTEMPTS:]
         if len(history) > _MAX_PHRASES:
             oldest = min(history, key=lambda k: history[k]["attempts"][-1]["ts"])
             history.pop(oldest)
@@ -112,7 +186,11 @@ class PracticeLog:
             scores = [a["score"] for a in runs["attempts"]]
             phrases.append({"phrase": runs["target"], "attempts": len(scores), "first": scores[0],
                             "latest": scores[-1], "best": max(scores), "trend": scores[-10:]})
+            sounds = [a["pronunciation"] for a in runs["attempts"] if "pronunciation" in a]
+            if sounds:
+                phrases[-1]["pronunciation_trend"] = sounds[-10:]
         phrases.sort(key=lambda p: -p["attempts"])
         trouble = self._store.get(_TROUBLE_KEY, None) or {}
         top = sorted(trouble.items(), key=lambda kv: -kv[1])[:15]
-        return {"phrases": phrases, "trouble_words": [{"word": w, "times": n} for w, n in top]}
+        return {"phrases": phrases, "trouble_words": [{"word": w, "times": n} for w, n in top],
+                **sound_profile(self._store)}

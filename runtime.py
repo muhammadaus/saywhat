@@ -11,6 +11,7 @@ from .align import normalize
 from .calibration import Calibrator
 from .coaching import PromptLog, review_prompt
 from .dictionary import PersonalDictionary
+from .pronunciation import PronunciationAnalyzer
 
 # Requests to review the preceding prompt. They are not new material to score, and recording
 # them would replace the review the user is asking about.
@@ -36,6 +37,8 @@ DEFAULTS: dict[str, Any] = {
     "max_candidates": 4,
     "match_window_seconds": 300,
     "coach_prompts": "all",
+    "pronunciation_analysis": "practice",
+    "reference_accent": "en-us",
 }
 
 
@@ -48,6 +51,7 @@ class Runtime:
         # Recognition learning is profile-local; prompting habits are intentionally shared
         # across the user's profiles when a shared coaching store is supplied.
         self.prompts = PromptLog(coaching_store or store)
+        self.pronunciation = PronunciationAnalyzer()  # loads nothing until a recording is analyzed
         self._recent: deque[dict] = deque(maxlen=8)
         self._lock = threading.Lock()
 
@@ -107,6 +111,17 @@ class Runtime:
                 if utt.get("consumed") and not utt.get("resolved") and utt.get("spans"):
                     return utt
         return None
+
+    # -- pronunciation -----------------------------------------------------------
+    def pronunciation_mode(self) -> str:
+        mode = str(self.setting("pronunciation_analysis")).lower()
+        return mode if mode in ("practice", "all", "off") else "practice"
+
+    def record_pronunciation(self, utterance: dict, result: dict) -> None:
+        """Attach a finished background analysis to its utterance and add it to the speaking profile."""
+        from .practice import tally_sounds
+        self.mark(utterance, pronunciation=result)
+        tally_sounds(self.store, result)
 
     # -- practice ------------------------------------------------------------
     def practice_target(self) -> str | None:
