@@ -98,8 +98,10 @@ Each practice attempt then also reports a *pronunciation score* (the share of ex
 came out right, separate from the clarity score), the one or two sounds per word that came out
 differently with a mouth-position tip, a syllable stressed in the wrong place ("TO-day" for
 "to-DAY"), and whether the melody was flat, the ending rose or fell as the sentence calls for, and
-the pace. Ask *"how did that sound?"* after any recording for the same review
-(`saywhat_practice` action `review`). Set `pronunciation_analysis` to `all` to analyze everyday
+the pace. Ask *"how did that sound?"* after a recording for the same review
+(`saywhat_practice` action `review`). Practice and review replies show the full recognized transcript
+first, separately from any practice sentence and tips. This is what speech recognition heard, not a
+verified or corrected quote. Set `pronunciation_analysis` to `all` to analyze everyday
 dictation too, in the background against what was transcribed, so recurring sound habits build up
 in your speaking profile without slowing the conversation.
 

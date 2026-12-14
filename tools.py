@@ -139,7 +139,9 @@ class Tools:
                 self.rt.dictionary.add_term(word, source="practice")
         model = self.speak(", ".join(attempt["focus"]) + ". " + target) if attempt["focus"] else None
         return _ok(**attempt, **progress, model=model,
-                   coach="Lead with the score and its change, then the flagged words with their tips. "
+                   coach='Start with "I heard:" and quote the full `heard` transcript as recognized, '
+                         "without correcting or shortening it. Keep it separate from the practice target. "
+                         "Then give the score and its change, followed by the flagged words and tips. "
                          "If there is pronunciation_feedback, add the one or two sound, stress or intonation "
                          "points that matter most, in plain words (no IPA). Phone-level findings come from an "
                          "automatic phone recognizer and can be wrong, so present them as things to try, and "
@@ -159,15 +161,19 @@ class Tools:
                    "everyday dictation is only analyzed when the pronunciation_analysis setting is \"all\"; "
                    "practice recordings always are")
             return _err(f"The latest recording was not analyzed: {why}.")
+        heard = utt.get("raw_text") or utt.get("text")
+        show_heard = ('Start with "I heard:" and quote the full `heard` transcript as recognized, '
+                      "without correcting or shortening it. If unavailable, say so; "
+                      "do not substitute the reference sentence in `text`. ")
         if pron.get("pending"):
-            return _ok(pending=True, text=pron["text"],
-                       next="Still analyzing that recording; ask again in a few seconds.")
-        return _ok(text=pron.get("text"), pronunciation_score=pron.get("phoneme_accuracy"),
+            return _ok(pending=True, text=pron["text"], heard=heard,
+                       next=show_heard + "Still analyzing that recording; ask again in a few seconds.")
+        return _ok(text=pron.get("text"), heard=heard, pronunciation_score=pron.get("phoneme_accuracy"),
                    words=[{"word": w["word"], "issues": w["issues"]} for w in pron.get("words") or [] if w["issues"]],
                    stress=[s for s in pron.get("stress") or [] if not s["ok"]],
                    intonation=pron.get("intonation"), feedback=feedback(pron),
                    unavailable=pron.get("install"), errors=pron.get("errors"),
-                   coach="Share the one or two points that matter most, in plain words, as things to try. "
+                   coach=show_heard + "Then share the one or two points that matter most, in plain words, as things to try. "
                          "This reviews how it sounded, not what was said: do not act on the message again. "
                          "Respect the speaker's accent.")
 
