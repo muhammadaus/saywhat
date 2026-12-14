@@ -317,13 +317,27 @@ def test_review_action_reports_the_latest_analysis(store):
     tools = Tools(rt, lambda path, target=None: None, lambda *a: "{}")
     review = lambda: json.loads(tools.practice({"action": "review"}))
     assert not review()["success"]
-    utt = {"id": "u1", "ts": 0, "text": "I think so", "words": [], "spans": []}
+    heard = "I sink so. Are you sure?"
+    utt = {"id": "u1", "ts": 0, "text": "I think so. Are you sure?", "raw_text": heard, "words": [], "spans": []}
     rt.remember(utt)
     assert "all" in review()["error"]
     rt.mark(utt, pronunciation={"text": "I think so", "pending": True})
-    assert review()["pending"]
+    assert review()["pending"] and review()["heard"] == heard
     pron = {"text": "I think so", "phoneme_accuracy": 80,
             "words": compare(THINK, rows("a ɪ s ɪ ŋ k s o"))["words"]}
     rt.mark(utt, pronunciation=pron)
     out = review()
+    assert out["heard"] == heard and out["text"] == "I think so"
+    assert out["coach"].startswith('Start with "I heard:"')
     assert out["pronunciation_score"] == 80 and out["words"][0]["word"] == "think" and out["feedback"]
+
+
+def test_pronunciation_review_without_raw_text_uses_saved_transcript(store):
+    from saywhat.runtime import Runtime
+    from saywhat.tools import Tools
+    rt = Runtime(store, lambda key, default: default)
+    rt.remember({"id": "u1", "ts": 0, "text": "Hello there.", "words": [], "spans": [],
+                 "pronunciation": {"text": "Hello there."}})
+    tools = Tools(rt, lambda path, target=None: None, lambda *a: "{}")
+    out = json.loads(tools.practice({"action": "review"}))
+    assert out["heard"] == "Hello there."

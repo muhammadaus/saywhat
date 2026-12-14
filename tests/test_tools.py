@@ -39,6 +39,8 @@ def test_practice_loop(store, tmp_path):
     rt.remember(analyze(WORDS, vocabulary=[], corrections={}, auto={}, threshold=0.6))
     scored = call(tools.practice, action="score")
     assert scored["success"] and scored["attempt"] == 1 and "kubectl" in scored["focus"]
+    assert scored["heard"] == " ".join(str(w["w"]) for w in WORDS)
+    assert scored["coach"].startswith('Start with "I heard:"')
     assert spoken[-1][1]["text"].startswith("kubectl")  # model of the problem words first
     assert "kubectl" in rt.dictionary.terms()  # dictation adapts to the speaker's hard words
 
