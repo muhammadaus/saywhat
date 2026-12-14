@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from contextlib import closing
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -13,6 +15,10 @@ import time
 MAX_CLIP_BYTES = 4 * 1024 * 1024
 MAX_PENDING = 30
 AUDIO_SUFFIXES = {'.aac', '.flac', '.m4a', '.mp3', '.mp4', '.ogg', '.oga', '.opus', '.wav', '.webm'}
+
+
+class NoPronunciationScore(RuntimeError):
+    pass
 
 
 class DailyQueue:
@@ -91,7 +97,7 @@ class DailyQueue:
                                           if any(i.get('confidence') != 'low' for i in w.get('issues', []))))
                 done.append((key, {'heard': note['heard'], 'score': score, 'tips': feedback(result), 'focus': focus}))
         if ids and not done:
-            raise RuntimeError('No recordings produced a phoneme score; recordings are still queued.')
+            raise NoPronunciationScore('No recordings produced a phoneme score; recordings are still queued.')
         report = [result for _, result in done]
         if report:
             with db:
@@ -128,16 +134,57 @@ def format_practice(report):
     return '\n'.join(lines)
 
 
-def main():
-    from .pronunciation import PronunciationAnalyzer
+def format_prompt_quality(store, now):
+    from .coaching import LABELS, TIPS
 
-    parser = argparse.ArgumentParser(description='Score the SayWhat inbox and print a daily report (empty if no new clips).')
-    parser.add_argument('queue', help='Same absolute SQLite path configured in the SayWhat plugin')
-    parser.add_argument('--latest', action='store_true', help='Reprint the previous batch without processing or changing the inbox')
+    reviews = [row for row in store.get('prompt_reviews', [])
+               if now - 86400 < row['ts'] <= now]
+    if not reviews:
+        return ''
+    score = round(sum(row['score'] for row in reviews) / len(reviews))
+    habits = Counter(key for row in reviews for key in set(row.get('habits', [])) if key in LABELS)
+    lines = ['Prompt quality (last 24 hours)', f'{len(reviews)} prompts reviewed; average {score}/100.']
+    lines.extend(f'- {LABELS[key]} ({count}): {TIPS[key]}' for key, count in habits.most_common(3))
+    return '\n'.join(lines)
+
+
+def save_report(directory, report, now):
+    directory = Path(directory).expanduser()
+    directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+    stamp = datetime.fromtimestamp(now).astimezone().strftime('%Y-%m-%d_%H%M%S%z')
+    fd, _ = tempfile.mkstemp(prefix=f'saywhat-{stamp}-', suffix='.txt', dir=directory)
+    with os.fdopen(fd, 'w', encoding='utf-8') as output:
+        output.write(report + '\n')
+
+
+def main():
+    from .shared_state import SharedCoachingStore
+
+    parser = argparse.ArgumentParser(description='Report on daily prompt quality and optionally score queued pronunciation.')
+    parser.add_argument('queue', nargs='?', help='Opt in to pronunciation: pass the SQLite path configured in the plugin')
+    parser.add_argument('--coaching-store', help='Override the usual local shared coaching history path')
+    parser.add_argument('--report-dir', help='Save the report as a private dated text file in this directory')
+    parser.add_argument('--latest', action='store_true', help='Reprint the last pronunciation batch without scoring')
     args = parser.parse_args()
-    queue = DailyQueue(args.queue)
-    report = format_report(queue.latest() if args.latest else queue.process(PronunciationAnalyzer()))
+    now = time.time()
+    if args.latest:
+        if not args.queue:
+            parser.error('--latest requires a pronunciation queue')
+        report = format_report(DailyQueue(args.queue).latest())
+    else:
+        sections = [format_prompt_quality(SharedCoachingStore(args.coaching_store), now)]
+        if args.queue:
+            from .pronunciation import PronunciationAnalyzer
+            try:
+                sections.append(format_report(DailyQueue(args.queue).process(PronunciationAnalyzer())))
+            except NoPronunciationScore:
+                if not sections[0]:
+                    raise
+                sections.append('Pronunciation: no score available; recordings are still queued for retry.')
+        report = '\n\n'.join(filter(None, sections))
     if report:
+        if args.report_dir:
+            save_report(args.report_dir, report, now)
         print(report)
 
 

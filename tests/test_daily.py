@@ -62,3 +62,39 @@ def test_unsuccessful_engine_keeps_audio_for_retry(tmp_path):
         queue.process(MissingEngine())
     assert queue.latest() == []
     assert len(queue.process(Analyzer())) == 1
+
+
+def test_daily_command_writes_prompt_only_or_combined_report(tmp_path, monkeypatch, capsys):
+    import stat
+    import sys
+    from saywhat import pronunciation
+    from saywhat.daily import main
+    from saywhat.shared_state import SharedCoachingStore
+
+    history = tmp_path / 'coaching.json'
+    reports = tmp_path / 'reports'
+    now = int(time.time())
+    SharedCoachingStore(history).set('prompt_reviews', [
+        {'ts': now, 'score': 78, 'habits': ['fillers'], 'text': 'private prompt text'},
+        {'ts': now - 90000, 'score': 12, 'habits': []},
+    ])
+    command = ['daily.py', '--coaching-store', str(history), '--report-dir', str(reports)]
+    monkeypatch.setattr(sys, 'argv', command)
+    main()
+    output = capsys.readouterr().out
+    assert 'average 78/100' in output and 'Pronunciation' not in output
+    assert 'private prompt text' not in output and 'Filler words' in output
+    (file,) = reports.glob('*.txt')
+    assert file.read_text() == output and stat.S_IMODE(file.stat().st_mode) == 0o600
+
+    clip = tmp_path / 'note.ogg'
+    clip.write_bytes(b'fixture audio')
+    queue = DailyQueue(tmp_path / 'queue.sqlite3')
+    queue.save(str(clip), {'id': 'voice', 'raw_text': 'I think so. Are you sure?'}, [], language='en', accent='en-us')
+    monkeypatch.setattr(pronunciation, 'PronunciationAnalyzer', Analyzer)
+    monkeypatch.setattr(sys, 'argv', command + [str(queue.path)])
+    main()
+    output = capsys.readouterr().out
+    assert 'average 78/100' in output and 'Sound match: 85/100' in output
+    assert 'I heard: I think so. Are you sure?' in output
+    assert sorted(p.read_text() for p in reports.glob('*.txt')) == sorted([file.read_text(), output])

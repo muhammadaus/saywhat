@@ -295,10 +295,12 @@ class Tools:
             sub = rest.strip()
             if sub == "daily":
                 return (
-                    "Daily pronunciation batching is optional. /saywhat coach reviews saved feedback; "
+                    "Daily reports are optional and include prompt quality by default. "
+                    "/saywhat coach reviews saved feedback; "
                     "/saywhat practice shows what to work on. Neither command starts a batch.\n\n"
-                    "Would you like to keep batching off, run a local batch only, or also send the daily "
-                    "pronunciation report to a private Telegram chat or a private Discord destination?\n"
+                    "Would you like to keep batching off, save dated reports locally, or also send them "
+                    "to a private Telegram chat or a private Discord destination? "
+                    "Should the report also include pronunciation (which saves voice clips for scoring)?\n"
                     "Ask your Hermes agent to set it up. Confirm the profile, time and time zone, and "
                     "the exact destination before creating a schedule or sending any transcripts. "
                     "Nothing was changed by this command."
