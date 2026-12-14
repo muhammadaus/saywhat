@@ -158,7 +158,8 @@ class Tools:
         if pron is None:
             mode = self.rt.pronunciation_mode()
             why = ("pronunciation_analysis is off" if mode == "off" else
-                   "everyday dictation is only analyzed when the pronunciation_analysis setting is \"all\"; "
+                   "daily mode analyzes saved recordings in the scheduled batch" if mode == "daily" else
+                   "everyday dictation is only analyzed immediately in \"all\" mode; "
                    "practice recordings always are")
             return _err(f"The latest recording was not analyzed: {why}.")
         heard = utt.get("raw_text") or utt.get("text")
@@ -282,12 +283,33 @@ class Tools:
         verb, _, rest = words.partition(" ")
         if verb == "practice":
             rest = rest.strip()
+            if not rest and self.rt.pronunciation_mode() == "daily":
+                from .daily import format_practice
+                queue = self.rt.daily_queue()
+                return format_practice(queue.latest()) if queue else "Set daily_queue_path to use saved daily results."
             if rest in ("", "stop"):
                 return self._summary(json.loads(self.practice({"action": "stop"})))
             json.loads(self.practice({"action": "start", "text": rest}))
             return f'Practising: "{rest}"\nRecord yourself with voice mode; each recording is scored. /saywhat practice stop to end.'
         if verb == "coach":
-            return self._coach_text(rest.strip())
+            sub = rest.strip()
+            if sub == "daily":
+                return (
+                    "Daily reports are optional and include prompt quality by default. "
+                    "/saywhat coach reviews saved feedback; "
+                    "/saywhat practice shows what to work on. Neither command starts a batch.\n\n"
+                    "Would you like to keep batching off, save dated reports locally, or also send them "
+                    "to a private Telegram chat or a private Discord destination? "
+                    "Should the report also include pronunciation (which saves voice clips for scoring)?\n"
+                    "Ask your Hermes agent to set it up. Confirm the profile, time and time zone, and "
+                    "the exact destination before creating a schedule or sending any transcripts. "
+                    "Nothing was changed by this command."
+                )
+            prompt = self._coach_text(sub)
+            if sub == "clear":
+                return prompt
+            pronunciation = self._coach_pronunciation()
+            return f"Prompt quality\n{prompt}\n\n{pronunciation}" if pronunciation else prompt
         if verb == "teach" and "=" in rest:
             heard, term = (part.strip() for part in rest.split("=", 1))
             out = json.loads(self._dictionary({"action": "teach", "term": term, "heard_as": heard}, user_confirmed=True))
@@ -296,6 +318,28 @@ class Tools:
             out = json.loads(self.dictionary({"action": "remove", "term": rest.strip()}))
             return f'Forgot "{rest.strip()}"' if out.get("existed") else f'"{rest.strip()}" was not in your dictionary'
         return self._status()
+
+    def _coach_pronunciation(self) -> str:
+        """Display saved feedback only; a coach request never analyzes or records audio."""
+        from .daily import format_report
+
+        mode = self.rt.pronunciation_mode()
+        if mode == "off":
+            return ""
+        if mode == "daily":
+            queue = self.rt.daily_queue()
+            return format_report(queue.latest(), heading="Pronunciation (latest local batch)") if queue else ""
+        utterance = self.rt.last_utterance() or {}
+        analyzed = utterance.get("pronunciation") or {}
+        heard = utterance.get("raw_text") or utterance.get("text")
+        if not heard or not analyzed or analyzed.get("pending"):
+            return ""
+        score = analyzed.get("phoneme_accuracy")
+        tips = feedback(analyzed)
+        if score is None and not tips:
+            return ""
+        return format_report([{"heard": heard, "score": score, "tips": tips}],
+                             heading="Pronunciation (latest voice note)")
 
     def _coach_text(self, sub: str) -> str:
         prompts = self.rt.prompts
@@ -336,7 +380,7 @@ class Tools:
             for r in summary["recurring"][:4]:
                 where = "word level" if r["level"] == "words" else "whole prompt"
                 lines.append(f'  recurring ({where}): {r["label"]} in {r["in_prompts"]} of {r["of"]}')
-        lines.append("  /saywhat coach | coach summary | coach clear")
+        lines.append("  /saywhat coach | coach summary | coach daily | coach clear")
         return "\n".join(lines)
 
     def _summary(self, out: dict) -> str:

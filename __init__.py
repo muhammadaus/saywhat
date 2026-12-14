@@ -52,4 +52,4 @@ def register(ctx, **kwargs):
     ctx.register_tool(name="saywhat_dictionary", toolset=TOOLSET, schema=schemas.DICTIONARY,
                       handler=tools.dictionary, emoji="📖")
     ctx.register_command("saywhat", tools.command, description="saywhat status, practice, prompt coaching and dictionary",
-                         args_hint="[practice <sentence> | practice stop | coach [summary|clear] | teach <heard> = <term> | forget <term>]")
+                         args_hint="[practice <sentence> | practice stop | coach [summary|daily|clear] | teach <heard> = <term> | forget <term>]")

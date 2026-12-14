@@ -105,6 +105,61 @@ verified or corrected quote. Set `pronunciation_analysis` to `all` to analyze ev
 dictation too, in the background against what was transcribed, so recurring sound habits build up
 in your speaking profile without slowing the conversation.
 
+### Daily feedback, then optional practice
+
+Daily reporting is optional and summarizes prompt reviews recorded in the last 24 hours (up to
+the retained history limit). The coaching history is shared by default across the user's profiles;
+the daily summary contains scores and habit counts/tips, not prompt text. A prompt-quality-only
+report does not require saving or scoring audio. To also include pronunciation on a **single-user
+profile**, opt in to `pronunciation_analysis: daily` and set
+`daily_queue_path` to an absolute path in a private local directory. SayWhat's transcription
+provider saves successfully transcribed, non-practice clips (up to 4 MiB each, 30 pending) to
+that inbox. It gives no live pronunciation feedback in this mode. This doesn't change how Hermes
+responds to normal dictated requests or enable a Telegram gateway on its own. Use short voice
+notes (up to 60 seconds for phone analysis). Enable only on a profile where everyone using it
+has agreed to recording retention; never share a queue across profiles or users.
+
+Run the prompt-quality report and keep dated text files for later reading:
+
+```bash
+python /absolute/path/to/saywhat/daily.py --report-dir /private/path/reports
+```
+
+On a worker that can read the inbox and run Allosaurus and eSpeak, pass the queue path to add
+pronunciation to the same report:
+
+```bash
+python /absolute/path/to/saywhat/daily.py /private/path/queue.sqlite3 --report-dir /private/path/reports
+```
+
+Run the command by hand or on a daily schedule. Batching and scheduled delivery are both opt-in.
+`/saywhat coach daily` shows setup choices without making any changes. When helping set this up,
+the agent should ask whether to leave batching off, keep the report local, or send a copy to
+Telegram or Discord, and whether to include pronunciation. Before enabling recording retention or registering a job, confirm the profile,
+schedule (time and time zone), and exact private destination, if any. Don't infer a chat or channel
+from where the user happened to ask: the report contains full voice transcripts.
+
+For Hermes cron, use a `--no-agent` script that runs the command above. After confirmation,
+choose `--deliver local`, `--deliver telegram:CHAT_ID`, or `--deliver discord:CHANNEL_ID`.
+Telegram and Discord require an enabled adapter for the chosen profile. They send the same report
+that the worker prints and optionally saves. Tell the user the prompt-quality summary is from the
+shared coaching history, and get separate approval before including voice transcripts.
+
+`/saywhat coach` and
+`/saywhat coach summary` show prompt quality and saved pronunciation feedback together, with
+separate labels and scores. With daily mode they read the latest local batch; otherwise they use
+the latest available voice analysis. Reading feedback never starts scoring or recording.
+
+If enabled, pronunciation adds each full “I heard” transcript, sound-match estimate, and tips. No
+report is emitted when neither section has data. Successful clips are removed from the inbox; clips that fail to score
+are retained for retry. The inbox isn't an audio archive. Use `--latest` to reprint the last report
+without processing. Do not copy the inbox to a shared machine.
+
+When you want to practice, type `/saywhat practice` without a sentence. It shows flagged words
+and excerpts from the latest completed daily report without starting recording, scoring anything,
+or asking for a new attempt. The daily batch is optional and does not change legacy practice mode
+for users who don't enable it.
+
 Without Allosaurus or eSpeak, saywhat works as before and still checks intonation and pace with
 numpy; `/saywhat` shows what is installed.
 

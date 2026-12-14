@@ -204,6 +204,33 @@ def test_word_level_nuance_checks():
     assert "Precise wording" not in " ".join(r["strengths"])
 
 
+def test_coach_shows_prompt_quality_and_latest_pronunciation_without_daily_mode(store):
+    rt = runtime(store)
+    tools = tools_for(rt)
+    rt.prompts.record(review_prompt(RAMBLING), RAMBLING, "typed")
+    heard = "I think so. Are you sure?"
+    rt.remember({"id": "voice1", "raw_text": heard, "text": heard, "spans": [],
+                 "pronunciation": {"text": "I think so.", "phoneme_accuracy": 85, "words": []}})
+    out = tools.command("coach")
+    assert "prompt score" in out
+    assert "Pronunciation (latest voice note)" in out
+    assert f"I heard: {heard}" in out and "85/100" in out
+    assert "85/100" in tools.command("coach summary")
+    assert tools.command("coach clear") == "Cleared your prompt coaching history."
+    out = tools.command("coach")
+    assert "No prompt reviewed yet" in out and "85/100" in out
+
+
+def test_coach_daily_offers_opt_in_options_without_changing_state(store):
+    rt = runtime(store)
+    tools = tools_for(rt)
+    before = dict(store.data)
+    out = tools.command("coach daily")
+    assert "Would you like" in out and "off" in out and "local" in out
+    assert "Telegram" in out and "Discord" in out and "exact destination" in out
+    assert store.data == before and rt.practice_target() is None
+
+
 def test_every_habit_has_a_level_label_and_tip():
     from saywhat.coaching import LABELS, TIPS, WEIGHTS
     assert set(LABELS) == set(TIPS) == set(WEIGHTS)

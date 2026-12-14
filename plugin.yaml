@@ -34,5 +34,6 @@ config_schema:
   max_candidates: {type: int, default: 4, label: Choices per word, description: "Candidates offered per uncertain word (clarify shows at most 4)."}
   match_window_seconds: {type: int, default: 300, label: Match window (s), description: "How long a recording stays eligible to be matched to your next message."}
   coach_prompts: {type: str, default: all, label: Coach prompts, choices: [all, voice, "off"], description: "Review sent prompts for later coaching: typed and dictated, dictated only, or off. Never interrupts the conversation."}
-  pronunciation_analysis: {type: str, default: practice, label: Pronunciation analysis, choices: [practice, all, "off"], description: "Check individual sounds (Allosaurus + eSpeak NG, if installed), word stress and intonation: on practice attempts, also on everyday dictation in the background, or off."}
+  pronunciation_analysis: {type: str, default: practice, label: Pronunciation analysis, choices: [practice, all, daily, "off"], description: "Check individual sounds and prosody: practice only, background analysis of everyday dictation, save everyday recordings for an external daily batch, or off."}
+  daily_queue_path: {type: str, default: "", label: Daily inbox path, description: "Absolute, private SQLite path shared by this single-user profile and its scheduled worker. Required for daily mode."}
   reference_accent: {type: str, default: en-us, label: Reference accent, description: "eSpeak voice used as the reference pronunciation for English, e.g. en-us or en-gb."}
