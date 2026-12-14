@@ -2,6 +2,8 @@
 
 **Voice input for Hermes that asks instead of guessing.**
 
+[Watch the existing SayWhat demo on Reddit](https://www.reddit.com/r/hermesagent/comments/1ygzg7l/improving_human_speech_longterm_alongside_the/). It introduces SayWhat's goal: improving how you communicate through everyday interactions with your agent.
+
 Dictation tools write down their best guess and move on. That works for "remind me to buy milk".
 It doesn't work for "apply the kubectl manifest to the EKS cluster, then rerun the Terraform plan
 with pgvector enabled", which Whisper hears as *"apply the **cubectal** manifest to the **x** cluster…
