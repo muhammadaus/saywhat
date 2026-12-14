@@ -221,6 +221,16 @@ def test_coach_shows_prompt_quality_and_latest_pronunciation_without_daily_mode(
     assert "No prompt reviewed yet" in out and "85/100" in out
 
 
+def test_coach_daily_offers_opt_in_options_without_changing_state(store):
+    rt = runtime(store)
+    tools = tools_for(rt)
+    before = dict(store.data)
+    out = tools.command("coach daily")
+    assert "Would you like" in out and "off" in out and "local" in out
+    assert "Telegram" in out and "Discord" in out and "exact destination" in out
+    assert store.data == before and rt.practice_target() is None
+
+
 def test_every_habit_has_a_level_label_and_tip():
     from saywhat.coaching import LABELS, TIPS, WEIGHTS
     assert set(LABELS) == set(TIPS) == set(WEIGHTS)

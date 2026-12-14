@@ -121,8 +121,19 @@ On a worker that can read that inbox and run Allosaurus and eSpeak, run this onc
 python /absolute/path/to/saywhat/daily.py /private/path/queue.sqlite3
 ```
 
-Run the command by hand or in a local scheduler (for example a Hermes `cron` script with
-`--no-agent --deliver local`). No daily message is required. `/saywhat coach` and
+Run the command by hand or on a daily schedule. Batching and scheduled delivery are both opt-in.
+`/saywhat coach daily` shows setup choices without making any changes. When helping set this up,
+the agent should ask whether to leave batching off, keep the report local, or send a copy to
+Telegram or Discord. Before enabling recording retention or registering a job, confirm the profile,
+schedule (time and time zone), and exact private destination, if any. Don't infer a chat or channel
+from where the user happened to ask: the report contains full voice transcripts.
+
+For Hermes cron, use a `--no-agent` script that runs the command above. After confirmation,
+choose `--deliver local`, `--deliver telegram:CHAT_ID`, or `--deliver discord:CHANNEL_ID`.
+Telegram and Discord require an enabled adapter for the chosen profile. These delivery options
+send the pronunciation batch; they do not send the shared prompt-quality history.
+
+`/saywhat coach` and
 `/saywhat coach summary` show prompt quality and saved pronunciation feedback together, with
 separate labels and scores. With daily mode they read the latest local batch; otherwise they use
 the latest available voice analysis. Reading feedback never starts scoring or recording.

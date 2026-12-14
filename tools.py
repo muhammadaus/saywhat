@@ -293,6 +293,16 @@ class Tools:
             return f'Practising: "{rest}"\nRecord yourself with voice mode; each recording is scored. /saywhat practice stop to end.'
         if verb == "coach":
             sub = rest.strip()
+            if sub == "daily":
+                return (
+                    "Daily pronunciation batching is optional. /saywhat coach reviews saved feedback; "
+                    "/saywhat practice shows what to work on. Neither command starts a batch.\n\n"
+                    "Would you like to keep batching off, run a local batch only, or also send the daily "
+                    "pronunciation report to a private Telegram chat or a private Discord destination?\n"
+                    "Ask your Hermes agent to set it up. Confirm the profile, time and time zone, and "
+                    "the exact destination before creating a schedule or sending any transcripts. "
+                    "Nothing was changed by this command."
+                )
             prompt = self._coach_text(sub)
             if sub == "clear":
                 return prompt
@@ -368,7 +378,7 @@ class Tools:
             for r in summary["recurring"][:4]:
                 where = "word level" if r["level"] == "words" else "whole prompt"
                 lines.append(f'  recurring ({where}): {r["label"]} in {r["in_prompts"]} of {r["of"]}')
-        lines.append("  /saywhat coach | coach summary | coach clear")
+        lines.append("  /saywhat coach | coach summary | coach daily | coach clear")
         return "\n".join(lines)
 
     def _summary(self, out: dict) -> str:
