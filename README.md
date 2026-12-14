@@ -2,6 +2,38 @@
 
 **Voice input for Hermes that asks instead of guessing.**
 
+## Install
+
+> **Anyone with Hermes can install saywhat straight from this repo.** It is public, and the plugin
+> manifest (`plugin.yaml`) sits at the repo root, so no catalog listing is needed.
+
+```bash
+hermes plugins install muhammadaus/saywhat --enable   # clone, install deps, enable
+hermes config set stt.provider saywhat                # use it for speech-to-text
+```
+
+1. Run the install in an interactive terminal. Hermes warns that this is a *custom (unreviewed)
+   source*, which is normal for any plugin installed from GitHub rather than the Hermes catalog.
+2. Answer **y** when Hermes asks to install the Python dependency (`faster-whisper`). If you skip it,
+   or install non-interactively, the plugin is installed but left disabled; run
+   `hermes plugins enable saywhat` to finish.
+3. Use Hermes voice mode as usual (default <kbd>Ctrl</kbd>+<kbd>B</kbd> to record). Voice messages on
+   Telegram, Discord, Slack and the other gateways go through the same provider.
+
+The first transcription downloads the Whisper model you choose (`base` by default, ~150 MB).
+Requires Hermes `>=0.21.5`.
+
+| To… | Run |
+|---|---|
+| Update to the latest version | `hermes plugins update saywhat` |
+| Change settings | `hermes plugins config saywhat` |
+| Pin an exact commit | `hermes plugins install muhammadaus/saywhat --ref <40-char commit SHA>` |
+| Uninstall | `hermes plugins remove saywhat` |
+
+Then jump to [Use](#use) for practice mode, prompt coaching and your dictionary.
+
+## Why
+
 Dictation tools write down their best guess and move on. That works for "remind me to buy milk".
 It doesn't work for "apply the kubectl manifest to the EKS cluster, then rerun the Terraform plan
 with pgvector enabled", which Whisper hears as *"apply the **cubectal** manifest to the **x** cluster…
@@ -58,18 +90,6 @@ automatic corrections were undone.
 | **Prompt coaching** | After a prompt is sent (typed or dictated), saywhat reviews how it was *phrased*, at two levels. **Word level**: fuzzy verbs ("handle", "look into"), vague amounts and times ("a bit faster", "soon"), minimizers ("just", "quick"), absolutes, hedges, apologies, vague references, fillers. **Whole prompt**: is there a clear ask and does it come first, one instruction per sentence, steps and constraints stated, restarts, stopping to think mid-sentence. This local review is plain heuristics and **never interrupts the turn**. When you ask for coaching, your agent's model adds the nuance a rule can't catch (tone, connotation, unsaid assumptions, mixed goals) and shows a rewrite. |
 | **Personal dictionary** | Terms you use, mishearings you taught, words you confirmed, and pairs you said were wrong. Terms are ranked by use and recency (a 90-day half-life), and are reinforced each time they are heard in your dictation, so the recognizer hints follow what you say now; terms you stopped using fade from the hints but are never deleted. |
 | **Speaking profile** | Practice history and your hardest words. Those words feed back into everyday dictation, so recognition adapts to *your* accent instead of asking you to lose it. |
-
-## Install
-
-```bash
-hermes plugins install muhammadaus/saywhat --enable
-hermes config set stt.provider saywhat
-```
-
-Then use Hermes voice mode as usual (default <kbd>Ctrl</kbd>+<kbd>B</kbd> to record). Voice messages on
-Telegram, Discord, Slack and the other gateways go through the same provider.
-
-The first transcription downloads the Whisper model you choose (`base` by default, ~150 MB).
 
 ## Use
 
