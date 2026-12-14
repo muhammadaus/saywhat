@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import logging
 import os
 import threading
 from typing import Any, Optional
@@ -109,6 +110,16 @@ def _pronunciation(runtime: Runtime, utterance: dict, file_path: str, words: lis
     if mode == "off":
         return
     kw = {"language": runtime.setting("language"), "accent": runtime.setting("reference_accent")}
+    if mode == "daily":
+        if not target and not utterance.get("garbled") and (utterance.get("raw_text") or utterance.get("text")):
+            queue = runtime.daily_queue()
+            try:
+                if not queue or not queue.save(file_path, utterance, words, **kw):
+                    logging.getLogger(__name__).debug("SayWhat daily inbox did not accept a recording")
+            except Exception:
+                # Dictation should continue if the queue is unavailable. Avoid logging private input.
+                logging.getLogger(__name__).warning("SayWhat daily inbox could not save a recording")
+        return
     analyzer = runtime.pronunciation
     if target:
         utterance["pronunciation"] = analyzer.analyze_file(file_path, target, words, **kw)

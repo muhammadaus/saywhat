@@ -1,0 +1,61 @@
+import time
+
+from saywhat.daily import DailyQueue, format_report
+from saywhat.runtime import Runtime
+from saywhat.tools import Tools
+
+
+class Analyzer:
+    def analyze_file(self, path, text, words, **kwargs):
+        from pathlib import Path
+        assert Path(path).read_bytes() == b'fixture audio'
+        return {'phoneme_accuracy': 85, 'words': [{'word': 'think', 'issues': [
+            {'kind': 'dropped', 'say': 'th', 'confidence': 'high', 'tip': 'Try the th sound'}]}]}
+
+
+def test_save_silently_then_batch_and_practice_from_previous_results(tmp_path, store):
+    queue = DailyQueue(tmp_path / 'queue.sqlite3')
+    rt = Runtime(store, lambda key, default: 'daily' if key == 'pronunciation_analysis' else default, daily_queue=queue)
+    rt.pronunciation = Analyzer()
+    from saywhat.provider import _pronunciation
+
+    clip = tmp_path / 'note.ogg'
+    clip.write_bytes(b'fixture audio')
+    utterance = {'id': 'voice1', 'ts': time.time(), 'raw_text': 'I think so. Are you sure?', 'text': 'I think so.'}
+    _pronunciation(rt, utterance, str(clip), [], None)
+    _pronunciation(rt, utterance, str(clip), [], None)
+    assert 'pronunciation' not in utterance
+    assert queue.latest() == []
+    clip.unlink()
+    report = queue.process(rt.pronunciation)
+    assert len(report) == 1 and report[0]['heard'] == utterance['raw_text']
+    assert report[0]['score'] == 85
+    assert 'I heard: ' + utterance['raw_text'] in format_report(report)
+    assert format_report([]) == ''
+    assert queue.process(rt.pronunciation) == []
+    assert DailyQueue(queue.path).latest() == report
+    import sqlite3
+    from contextlib import closing
+    with closing(sqlite3.connect(queue.path)) as db:
+        assert db.execute('select audio, note from clips').fetchone() == (None, '')
+    tools = Tools(rt, lambda *args: None, lambda *args: '{}')
+    practice = tools.command('practice')
+    assert 'think' in practice and 'I think so. Are you sure?' in practice
+    assert rt.practice_target() is None
+
+
+def test_unsuccessful_engine_keeps_audio_for_retry(tmp_path):
+    queue = DailyQueue(tmp_path / 'queue.sqlite3')
+    clip = tmp_path / 'note.ogg'
+    clip.write_bytes(b'fixture audio')
+    queue.save(str(clip), {'id': 'voice2', 'raw_text': 'I think so.'}, [], language='en', accent='en-us')
+
+    class MissingEngine:
+        def analyze_file(self, *args, **kwargs):
+            return {'intonation': {'ending': 'fall'}}
+
+    import pytest
+    with pytest.raises(RuntimeError, match='still queued'):
+        queue.process(MissingEngine())
+    assert queue.latest() == []
+    assert len(queue.process(Analyzer())) == 1

@@ -105,6 +105,34 @@ verified or corrected quote. Set `pronunciation_analysis` to `all` to analyze ev
 dictation too, in the background against what was transcribed, so recurring sound habits build up
 in your speaking profile without slowing the conversation.
 
+### Daily feedback, then optional practice
+
+For a **single-user profile**, opt in to `pronunciation_analysis: daily` and set
+`daily_queue_path` to an absolute path in a private local directory. SayWhat's transcription
+provider saves successfully transcribed, non-practice clips (up to 4 MiB each, 30 pending) to
+that inbox. It gives no live pronunciation feedback in this mode. This doesn't change how Hermes
+responds to normal dictated requests or enable a Telegram gateway on its own. Use short voice
+notes (up to 60 seconds for phone analysis). Enable only on a profile where everyone using it
+has agreed to recording retention; never share a queue across profiles or users.
+
+On a worker that can read that inbox and run Allosaurus and eSpeak, run this once each day:
+
+```bash
+python /absolute/path/to/saywhat/daily.py /private/path/queue.sqlite3
+```
+
+Use that command in a script registered as a Hermes `cron` job with `--no-agent` and an explicit
+`--deliver telegram:CHAT_ID` for your private chat, or in your own scheduler. The command emits one
+report containing each full “I heard” transcript, sound-match estimate, and tips; with no new
+results it emits no report. Successful clips are removed from the inbox; clips that fail to score
+are retained for retry. The inbox isn't an audio archive. The latest report remains available
+through `--latest` if delivery needs to be retried. Do not copy the inbox to a shared machine.
+
+When you want to practice, type `/saywhat practice` without a sentence. It shows flagged words
+and excerpts from the latest completed daily report without starting recording, scoring anything,
+or asking for a new attempt. The daily batch is optional and does not change legacy practice mode
+for users who don't enable it.
+
 Without Allosaurus or eSpeak, saywhat works as before and still checks intonation and pace with
 numpy; `/saywhat` shows what is installed.
 

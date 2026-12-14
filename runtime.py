@@ -38,12 +38,13 @@ DEFAULTS: dict[str, Any] = {
     "match_window_seconds": 300,
     "coach_prompts": "all",
     "pronunciation_analysis": "practice",
+    "daily_queue_path": "",
     "reference_accent": "en-us",
 }
 
 
 class Runtime:
-    def __init__(self, store, get_setting: Callable[[str, Any], Any], coaching_store=None):
+    def __init__(self, store, get_setting: Callable[[str, Any], Any], coaching_store=None, daily_queue=None):
         self.store = store
         self._get_setting = get_setting
         self.dictionary = PersonalDictionary(store)
@@ -52,6 +53,7 @@ class Runtime:
         # across the user's profiles when a shared coaching store is supplied.
         self.prompts = PromptLog(coaching_store or store)
         self.pronunciation = PronunciationAnalyzer()  # loads nothing until a recording is analyzed
+        self._daily_queue = daily_queue
         self._recent: deque[dict] = deque(maxlen=8)
         self._lock = threading.Lock()
 
@@ -115,7 +117,17 @@ class Runtime:
     # -- pronunciation -----------------------------------------------------------
     def pronunciation_mode(self) -> str:
         mode = str(self.setting("pronunciation_analysis")).lower()
-        return mode if mode in ("practice", "all", "off") else "practice"
+        return mode if mode in ("practice", "all", "daily", "off") else "practice"
+
+    def daily_queue(self):
+        if self._daily_queue is not None:
+            return self._daily_queue
+        from .daily import DailyQueue
+        from pathlib import Path
+        path = self.setting("daily_queue_path")
+        if path and Path(path).expanduser().is_absolute():
+            return DailyQueue(path)
+        return None
 
     def record_pronunciation(self, utterance: dict, result: dict) -> None:
         """Attach a finished background analysis to its utterance and add it to the speaking profile."""

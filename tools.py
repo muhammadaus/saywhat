@@ -158,7 +158,8 @@ class Tools:
         if pron is None:
             mode = self.rt.pronunciation_mode()
             why = ("pronunciation_analysis is off" if mode == "off" else
-                   "everyday dictation is only analyzed when the pronunciation_analysis setting is \"all\"; "
+                   "daily mode analyzes saved recordings in the scheduled batch" if mode == "daily" else
+                   "everyday dictation is only analyzed immediately in \"all\" mode; "
                    "practice recordings always are")
             return _err(f"The latest recording was not analyzed: {why}.")
         heard = utt.get("raw_text") or utt.get("text")
@@ -282,6 +283,10 @@ class Tools:
         verb, _, rest = words.partition(" ")
         if verb == "practice":
             rest = rest.strip()
+            if not rest and self.rt.pronunciation_mode() == "daily":
+                from .daily import format_practice
+                queue = self.rt.daily_queue()
+                return format_practice(queue.latest()) if queue else "Set daily_queue_path to use saved daily results."
             if rest in ("", "stop"):
                 return self._summary(json.loads(self.practice({"action": "stop"})))
             json.loads(self.practice({"action": "start", "text": rest}))
