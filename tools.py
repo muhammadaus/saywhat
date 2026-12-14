@@ -292,7 +292,12 @@ class Tools:
             json.loads(self.practice({"action": "start", "text": rest}))
             return f'Practising: "{rest}"\nRecord yourself with voice mode; each recording is scored. /saywhat practice stop to end.'
         if verb == "coach":
-            return self._coach_text(rest.strip())
+            sub = rest.strip()
+            prompt = self._coach_text(sub)
+            if sub == "clear":
+                return prompt
+            pronunciation = self._coach_pronunciation()
+            return f"Prompt quality\n{prompt}\n\n{pronunciation}" if pronunciation else prompt
         if verb == "teach" and "=" in rest:
             heard, term = (part.strip() for part in rest.split("=", 1))
             out = json.loads(self._dictionary({"action": "teach", "term": term, "heard_as": heard}, user_confirmed=True))
@@ -301,6 +306,28 @@ class Tools:
             out = json.loads(self.dictionary({"action": "remove", "term": rest.strip()}))
             return f'Forgot "{rest.strip()}"' if out.get("existed") else f'"{rest.strip()}" was not in your dictionary'
         return self._status()
+
+    def _coach_pronunciation(self) -> str:
+        """Display saved feedback only; a coach request never analyzes or records audio."""
+        from .daily import format_report
+
+        mode = self.rt.pronunciation_mode()
+        if mode == "off":
+            return ""
+        if mode == "daily":
+            queue = self.rt.daily_queue()
+            return format_report(queue.latest(), heading="Pronunciation (latest local batch)") if queue else ""
+        utterance = self.rt.last_utterance() or {}
+        analyzed = utterance.get("pronunciation") or {}
+        heard = utterance.get("raw_text") or utterance.get("text")
+        if not heard or not analyzed or analyzed.get("pending"):
+            return ""
+        score = analyzed.get("phoneme_accuracy")
+        tips = feedback(analyzed)
+        if score is None and not tips:
+            return ""
+        return format_report([{"heard": heard, "score": score, "tips": tips}],
+                             heading="Pronunciation (latest voice note)")
 
     def _coach_text(self, sub: str) -> str:
         prompts = self.rt.prompts

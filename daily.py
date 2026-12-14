@@ -101,13 +101,15 @@ class DailyQueue:
         return report
 
 
-def format_report(report):
+def format_report(report, *, heading='SayWhat daily pronunciation'):
     sections = []
     for note in report:
-        lines = [f'I heard: {note["heard"]}', f'Sound match: {note["score"]}/100 (estimate vs. the transcript).']
+        lines = [f'I heard: {note["heard"]}']
+        if note['score'] is not None:
+            lines.append(f'Sound match: {note["score"]}/100 (estimate vs. the analysis reference).')
         lines.extend('- ' + tip for tip in note['tips'])
         sections.append('\n'.join(lines))
-    return 'SayWhat daily pronunciation\n\n' + '\n\n'.join(sections) if sections else ''
+    return heading + '\n\n' + '\n\n'.join(sections) if sections else ''
 
 
 def format_practice(report):

@@ -42,6 +42,9 @@ def test_save_silently_then_batch_and_practice_from_previous_results(tmp_path, s
     practice = tools.command('practice')
     assert 'think' in practice and 'I think so. Are you sure?' in practice
     assert rt.practice_target() is None
+    coach = tools.command('coach')
+    assert 'No prompt reviewed yet' in coach
+    assert 'Pronunciation (latest local batch)' in coach and '85/100' in coach
 
 
 def test_unsuccessful_engine_keeps_audio_for_retry(tmp_path):

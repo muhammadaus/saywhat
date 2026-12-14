@@ -121,12 +121,16 @@ On a worker that can read that inbox and run Allosaurus and eSpeak, run this onc
 python /absolute/path/to/saywhat/daily.py /private/path/queue.sqlite3
 ```
 
-Use that command in a script registered as a Hermes `cron` job with `--no-agent` and an explicit
-`--deliver telegram:CHAT_ID` for your private chat, or in your own scheduler. The command emits one
-report containing each full “I heard” transcript, sound-match estimate, and tips; with no new
-results it emits no report. Successful clips are removed from the inbox; clips that fail to score
-are retained for retry. The inbox isn't an audio archive. The latest report remains available
-through `--latest` if delivery needs to be retried. Do not copy the inbox to a shared machine.
+Run the command by hand or in a local scheduler (for example a Hermes `cron` script with
+`--no-agent --deliver local`). No daily message is required. `/saywhat coach` and
+`/saywhat coach summary` show prompt quality and saved pronunciation feedback together, with
+separate labels and scores. With daily mode they read the latest local batch; otherwise they use
+the latest available voice analysis. Reading feedback never starts scoring or recording.
+
+A local batch reports each full “I heard” transcript, sound-match estimate, and tips. An empty
+batch emits no report. Successful clips are removed from the inbox; clips that fail to score
+are retained for retry. The inbox isn't an audio archive. Use `--latest` to reprint the last report
+without processing. Do not copy the inbox to a shared machine.
 
 When you want to practice, type `/saywhat practice` without a sentence. It shows flagged words
 and excerpts from the latest completed daily report without starting recording, scoring anything,
