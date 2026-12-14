@@ -56,8 +56,11 @@ class Recognizer:
 
 def transcribe_utterance(runtime: Runtime, recognizer: Recognizer, file_path: str, *,
                          model: Optional[str] = None, language: Optional[str] = None,
-                         prompt: Optional[str] = None, source: str = "") -> dict:
-    """Recognize ``file_path``, re-listen around uncertain words, and return the utterance."""
+                         prompt: Optional[str] = None, source: str = "", target: Optional[str] = None) -> dict:
+    """Recognize ``file_path``, re-listen around uncertain words, and return the utterance.
+    ``target`` is the sentence the user meant to say (practice); its pronunciation is analyzed
+    before returning. Without one, the pronunciation_analysis setting "all" analyzes dictation
+    against the transcript in the background."""
     model = model if is_faster_whisper_model(model) else runtime.setting("whisper_model")
     language = language or runtime.setting("language") or None
     device = runtime.setting("device")
@@ -95,8 +98,24 @@ def transcribe_utterance(runtime: Runtime, recognizer: Recognizer, file_path: st
         d.touch(utterance["text"])
         if any(a.get("inferred") for a in utterance["auto"]):
             runtime.calibrator.record_inferred(sum(1 for a in utterance["auto"] if a.get("inferred")))
+    _pronunciation(runtime, utterance, file_path, words, target or runtime.practice_target())
     runtime.remember(utterance)
     return utterance
+
+
+def _pronunciation(runtime: Runtime, utterance: dict, file_path: str, words: list[dict],
+                   target: Optional[str]) -> None:
+    mode = runtime.pronunciation_mode()
+    if mode == "off":
+        return
+    kw = {"language": runtime.setting("language"), "accent": runtime.setting("reference_accent")}
+    analyzer = runtime.pronunciation
+    if target:
+        utterance["pronunciation"] = analyzer.analyze_file(file_path, target, words, **kw)
+    elif mode == "all" and utterance["text"].strip() and not utterance.get("garbled"):
+        utterance["pronunciation"] = {"text": utterance["text"], "pending": True}
+        analyzer.analyze_later(file_path, utterance["text"], words,
+                               lambda result: runtime.record_pronunciation(utterance, result), **kw)
 
 
 class SaywhatTranscriptionProvider(TranscriptionProvider):

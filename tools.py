@@ -11,7 +11,8 @@ import time
 from typing import Callable
 
 from .coaching import NUANCE_TAGS
-from .practice import PracticeLog, score_attempt
+from .practice import PracticeLog, add_pronunciation, score_attempt, tally_sounds
+from .pronunciation import feedback
 from .runtime import Runtime
 
 MAX_TERM_CHARS = 64
@@ -103,12 +104,14 @@ class Tools:
                                 "Each recording is scored automatically until practice is stopped.")
             if action == "score":
                 return self._score(text or self.rt.practice_target(), args.get("audio_path"))
+            if action == "review":
+                return self._review()
             if action == "stop":
                 target = self.rt.practice_target()
                 self.rt.set_practice_target(None)
                 phrases = [p for p in self.log.progress()["phrases"] if target and p["phrase"] == target]
                 return _ok(stopped=target, summary=phrases[0] if phrases else None)
-            return _err("action must be start, score or stop.")
+            return _err("action must be start, score, review or stop.")
         except Exception as exc:
             return _err(f"saywhat_practice: {exc}")
 
@@ -119,12 +122,17 @@ class Tools:
             local = local_audio_file(audio_path)
             if local is None:
                 return _err("audio_path must be an existing local audio file (" + ", ".join(sorted(AUDIO_EXTENSIONS)) + ").")
-            utt = self._transcribe(local)
+            utt = self._transcribe(local, target=target)
         else:
             utt = self.rt.last_utterance()
             if not utt or time.time() - utt["ts"] > self.rt.setting("match_window_seconds"):
                 return _err("No recent voice recording to score. Ask the user to record the sentence with voice mode.")
         attempt = score_attempt(target, utt["words"], self.rt.setting("threshold"))
+        pron = utt.get("pronunciation")
+        add_pronunciation(attempt, pron)
+        if "pronunciation_score" in attempt and not utt.get("sounds_tallied"):
+            tally_sounds(self.rt.store, pron)
+            self.rt.mark(utt, sounds_tallied=True)
         progress = self.log.record(attempt)
         for word in attempt["focus"]:
             if len(word) >= 3:  # everyday dictation adapts to the words this speaker finds hard
@@ -132,8 +140,36 @@ class Tools:
         model = self.speak(", ".join(attempt["focus"]) + ". " + target) if attempt["focus"] else None
         return _ok(**attempt, **progress, model=model,
                    coach="Lead with the score and its change, then the flagged words with their tips. "
+                         "If there is pronunciation_feedback, add the one or two sound, stress or intonation "
+                         "points that matter most, in plain words (no IPA). Phone-level findings come from an "
+                         "automatic phone recognizer and can be wrong, so present them as things to try, and "
+                         "trust them more when the same word was also misheard or a sound keeps recurring. "
                          "Invite another recording. Respect the speaker's accent: the goal is being "
                          "understood, not sounding native.")
+
+    def _review(self) -> str:
+        """Sound, stress and intonation feedback on the latest recording, practice or dictation."""
+        utt = self.rt.last_utterance()
+        if not utt:
+            return _err("No voice recording yet.")
+        pron = utt.get("pronunciation")
+        if pron is None:
+            mode = self.rt.pronunciation_mode()
+            why = ("pronunciation_analysis is off" if mode == "off" else
+                   "everyday dictation is only analyzed when the pronunciation_analysis setting is \"all\"; "
+                   "practice recordings always are")
+            return _err(f"The latest recording was not analyzed: {why}.")
+        if pron.get("pending"):
+            return _ok(pending=True, text=pron["text"],
+                       next="Still analyzing that recording; ask again in a few seconds.")
+        return _ok(text=pron.get("text"), pronunciation_score=pron.get("phoneme_accuracy"),
+                   words=[{"word": w["word"], "issues": w["issues"]} for w in pron.get("words") or [] if w["issues"]],
+                   stress=[s for s in pron.get("stress") or [] if not s["ok"]],
+                   intonation=pron.get("intonation"), feedback=feedback(pron),
+                   unavailable=pron.get("install"), errors=pron.get("errors"),
+                   coach="Share the one or two points that matter most, in plain words, as things to try. "
+                         "This reviews how it sounded, not what was said: do not act on the message again. "
+                         "Respect the speaker's accent.")
 
     # -- saywhat_progress --------------------------------------------------------
     def progress(self, args: dict, **kwargs) -> str:
@@ -142,7 +178,8 @@ class Tools:
             return _ok(**self.log.progress(), learned_terms=len(d.terms()),
                        auto_corrections=d.auto_corrections(self.rt.setting("auto_correct_after")),
                        clarified=(self.rt.store.get("stats", None) or {}).get("clarified", 0),
-                       recognition=self.rt.calibrator.report())
+                       recognition=self.rt.calibrator.report(),
+                       pronunciation_engines=self.rt.pronunciation.status())
         except Exception as exc:
             return _err(f"saywhat_progress: {exc}")
 
@@ -324,6 +361,14 @@ class Tools:
             lines.append(f'  practising: "{target}"')
         if prog["trouble_words"]:
             lines.append("  hardest words: " + ", ".join(t["word"] for t in prog["trouble_words"][:8]))
+        if prog["trouble_sounds"]:
+            lines.append("  sounds to work on: " + "; ".join(
+                f'{s["sound"]} ({s["times"]}x, e.g. {s["in_words"][0]})' for s in prog["trouble_sounds"][:4]))
+        engines = self.rt.pronunciation.status()
+        lines.append(f"  pronunciation analysis: {self.rt.pronunciation_mode()}, "
+                     + ("phones + stress + intonation" if engines["phonemes"] else
+                        "intonation only (missing: " + ", ".join(
+                            k for k in ("allosaurus", "espeak") if not engines["installed"][k]) + ")"))
         last = self.rt.last_utterance()
         if last:
             flagged = ", ".join(f'"{sp["heard"]}"' for sp in last["spans"]) or "none"

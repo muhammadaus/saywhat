@@ -16,7 +16,7 @@ def make(store):
         spoken.append((name, args))
         return json.dumps({"success": True, "file_path": "/tmp/model.mp3", "media_tag": "MEDIA:/tmp/model.mp3"})
 
-    def transcribe(path):
+    def transcribe(path, target=None):
         u = analyze(WORDS, vocabulary=[], corrections={}, auto={}, threshold=0.6)
         rt.remember(u)
         return u

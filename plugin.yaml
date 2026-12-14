@@ -5,12 +5,14 @@ description: >-
   Voice input that asks instead of guessing. A local faster-whisper STT provider
   that measures per-word confidence, has the agent offer sentence- then word-level
   choices for anything it misheard, learns a personal dictionary from your picks,
-  coaches your pronunciation with a practice loop, and reviews how you phrase
-  prompts so you can ask for coaching afterwards.
+  coaches your pronunciation with a practice loop (optionally down to individual
+  sounds with Allosaurus phone recognition and eSpeak NG, plus word stress,
+  intonation and pace from pitch analysis, all local on CPU), and reviews how you
+  phrase prompts so you can ask for coaching afterwards.
 author: muhammadaus
 license: MIT
 homepage: https://github.com/muhammadaus/saywhat
-tags: [voice, stt, dictation, pronunciation, accessibility]
+tags: [voice, stt, dictation, pronunciation, phonemes, prosody, accessibility]
 requires_hermes: ">=0.21.5"
 provides_tools:
   - saywhat_practice
@@ -32,3 +34,5 @@ config_schema:
   max_candidates: {type: int, default: 4, label: Choices per word, description: "Candidates offered per uncertain word (clarify shows at most 4)."}
   match_window_seconds: {type: int, default: 300, label: Match window (s), description: "How long a recording stays eligible to be matched to your next message."}
   coach_prompts: {type: str, default: all, label: Coach prompts, choices: [all, voice, "off"], description: "Review sent prompts for later coaching: typed and dictated, dictated only, or off. Never interrupts the conversation."}
+  pronunciation_analysis: {type: str, default: practice, label: Pronunciation analysis, choices: [practice, all, "off"], description: "Check individual sounds (Allosaurus + eSpeak NG, if installed), word stress and intonation: on practice attempts, also on everyday dictation in the background, or off."}
+  reference_accent: {type: str, default: en-us, label: Reference accent, description: "eSpeak voice used as the reference pronunciation for English, e.g. en-us or en-gb."}
