@@ -111,12 +111,16 @@ in your speaking profile without slowing the conversation.
 
 Daily reporting is optional and summarizes prompt reviews recorded in the last 24 hours (up to
 the retained history limit). The coaching history is shared by default across the user's profiles;
-the daily summary contains scores and habit counts/tips, not prompt text. A prompt-quality-only
+the daily summary gives one suggestion about intent, scope, or other context that affects the
+result when supported by a recent review. It does not show prompt text. A prompt-quality-only
 report does not require saving or scoring audio. To also include pronunciation on a **single-user
 profile**, opt in to `pronunciation_analysis: daily` and set
 `daily_queue_path` to an absolute path in a private local directory. SayWhat's transcription
 provider saves successfully transcribed, non-practice clips (up to 4 MiB each, 30 pending) to
-that inbox. It gives no live pronunciation feedback in this mode. This doesn't change how Hermes
+that inbox. The daily worker compares audio for individually confirmed words against the reference
+pronunciation, never the unconfirmed transcript. It reports only actionable sound differences;
+unconfirmed clips are not scored, and pending clips expire after 24 hours. It gives no live
+pronunciation feedback in this mode. This doesn't change how Hermes
 responds to normal dictated requests or enable a Telegram gateway on its own. Use short voice
 notes (up to 60 seconds for phone analysis). Enable only on a profile where everyone using it
 has agreed to recording retention; never share a queue across profiles or users.
@@ -139,13 +143,13 @@ Run the command by hand or on a daily schedule. Batching and scheduled delivery 
 the agent should ask whether to leave batching off, keep the report local, or send a copy to
 Telegram or Discord, and whether to include pronunciation. Before enabling recording retention or registering a job, confirm the profile,
 schedule (time and time zone), and exact private destination, if any. Don't infer a chat or channel
-from where the user happened to ask: the report contains full voice transcripts.
+from where the user happened to ask: the report may contain confirmed individual words.
 
 For Hermes cron, use a `--no-agent` script that runs the command above. After confirmation,
 choose `--deliver local`, `--deliver telegram:CHAT_ID`, or `--deliver discord:CHANNEL_ID`.
 Telegram and Discord require an enabled adapter for the chosen profile. They send the same report
 that the worker prints and optionally saves. Tell the user the prompt-quality summary is from the
-shared coaching history, and get separate approval before including voice transcripts.
+shared coaching history. The daily report does not include full voice transcripts.
 
 `/saywhat coach` and
 `/saywhat coach summary` show prompt quality and saved pronunciation feedback together, with

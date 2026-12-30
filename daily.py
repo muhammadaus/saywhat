@@ -14,6 +14,7 @@ import time
 
 MAX_CLIP_BYTES = 4 * 1024 * 1024
 MAX_PENDING = 30
+MAX_AGE = 86400
 AUDIO_SUFFIXES = {'.aac', '.flac', '.m4a', '.mp3', '.mp4', '.ogg', '.oga', '.opus', '.wav', '.webm'}
 
 
@@ -49,15 +50,28 @@ class DailyQueue:
             payload = audio.read(MAX_CLIP_BYTES + 1)
         if not 0 < len(payload) <= MAX_CLIP_BYTES:
             return False
-        note = {'heard': heard, 'words': words, 'language': language, 'accent': accent,
+        note = {'language': language, 'accent': accent,
                 'suffix': path.suffix.lower()}
         with closing(self._open()) as db, db:
             db.execute('BEGIN IMMEDIATE')
+            db.execute('DELETE FROM clips WHERE queued < ?', (time.time() - MAX_AGE,))
             if db.execute('SELECT count(*) FROM clips WHERE audio IS NOT NULL').fetchone()[0] >= MAX_PENDING:
                 return False
             cursor = db.execute('INSERT OR IGNORE INTO clips VALUES (?, ?, ?, ?)',
                                 (utterance['id'], payload, json.dumps(note, ensure_ascii=False), time.time()))
             return cursor.rowcount == 1
+
+    def confirm(self, key, spans):
+        """Attach user-confirmed word targets to an existing opt-in recording."""
+        if not spans or not self.path.is_file():
+            return
+        with closing(self._open()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT note FROM clips WHERE id=? AND audio IS NOT NULL', (key,)).fetchone()
+            if row:
+                note = json.loads(row[0])
+                note['confirmed'] = spans[:12]
+                db.execute('UPDATE clips SET note=? WHERE id=?', (json.dumps(note), key))
 
     def latest(self):
         if not self.path.is_file():
@@ -76,28 +90,45 @@ class DailyQueue:
         with os.fdopen(os.open(lock, os.O_CREAT | os.O_RDWR, 0o600), 'r+b') as handle:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             with closing(self._open()) as db:
+                with db:
+                    db.execute('DELETE FROM clips WHERE queued < ?', (time.time() - MAX_AGE,))
                 ids = db.execute('SELECT id FROM clips WHERE audio IS NOT NULL ORDER BY queued').fetchall()
                 return self._batch(db, ids, analyzer, feedback)
 
     @staticmethod
     def _batch(db, ids, analyzer, feedback):
         done = []
+        attempted = False
         with tempfile.TemporaryDirectory(prefix='saywhat-daily-') as tmp:
             for (key,) in ids:
                 audio, raw = db.execute('SELECT audio, note FROM clips WHERE id=?', (key,)).fetchone()
                 note = json.loads(raw)
+                if not note.get('confirmed'):
+                    continue
+                attempted = True
                 path = Path(tmp) / ('recording' + note['suffix'])
                 path.write_bytes(audio)
-                result = analyzer.analyze_file(str(path), note['heard'], note['words'],
-                                               language=note['language'], accent=note['accent'])
-                score = result.get('phoneme_accuracy')
-                if result.get('errors') or not isinstance(score, (int, float)) or not 0 <= score <= 100 or not result.get('words'):
+                from .prosody import load_audio, SR
+                try:
+                    samples = load_audio(str(path))
+                except Exception:
                     continue
-                focus = list(dict.fromkeys(w['word'] for w in result['words']
-                                          if any(i.get('confidence') != 'low' for i in w.get('issues', []))))
-                done.append((key, {'heard': note['heard'], 'score': score, 'tips': feedback(result), 'focus': focus}))
-        if ids and not done:
-            raise NoPronunciationScore('No recordings produced a phoneme score; recordings are still queued.')
+                for span in note['confirmed']:
+                    start, end = span['start'], span['end']
+                    if not 0 <= start < end <= len(samples) / SR + .02:
+                        continue
+                    target = span['term']
+                    result = analyzer.analyze(samples[int(start * SR):int((end + .08) * SR)], target, [],
+                                              language=note['language'], accent=note['accent'])
+                    score = result.get('phoneme_accuracy')
+                    if not isinstance(score, (int, float)) or not 0 <= score <= 100 or not result.get('words'):
+                        continue
+                    focus = [target] if any(i.get('confidence') in ('medium', 'high')
+                                             for w in result['words'] for i in w.get('issues', [])) else []
+                    done.append((key, {'heard': '', 'target': target, 'score': score,
+                                       'tips': feedback(result) if focus else [], 'focus': focus}))
+        if attempted and not done:
+            raise NoPronunciationScore('No confirmed targets produced a phoneme score; recordings are still queued.')
         report = [result for _, result in done]
         if report:
             with db:
@@ -107,10 +138,12 @@ class DailyQueue:
         return report
 
 
-def format_report(report, *, heading='SayWhat daily pronunciation'):
+def format_report(report, *, heading='SayWhat daily pronunciation', confirmed_only=True):
     sections = []
     for note in report:
-        lines = [f'I heard: {note["heard"]}']
+        if confirmed_only and (not note.get("target") or not note.get("focus")):
+            continue
+        lines = [f'Confirmed target: {note["target"]}' if confirmed_only else f'I heard: {note["heard"]}']
         if note['score'] is not None:
             lines.append(f'Sound match: {note["score"]}/100 (estimate vs. the analysis reference).')
         lines.extend('- ' + tip for tip in note['tips'])
@@ -127,7 +160,9 @@ def format_practice(report):
         lines.append('Words to revisit: ' + ', '.join(focus))
     for note in report:
         if note['tips']:
-            lines.append('- From your recording: ' + note['heard'])
+            if not note.get('target'):
+                continue
+            lines.append('- Confirmed target: ' + note['target'])
             lines.extend('  ' + tip for tip in note['tips'])
     if len(lines) == 1:
         lines.append('No specific practice targets were flagged.')
@@ -135,17 +170,21 @@ def format_practice(report):
 
 
 def format_prompt_quality(store, now):
-    from .coaching import LABELS, TIPS
-
     reviews = [row for row in store.get('prompt_reviews', [])
                if now - 86400 < row['ts'] <= now]
     if not reviews:
         return ''
-    score = round(sum(row['score'] for row in reviews) / len(reviews))
-    habits = Counter(key for row in reviews for key in set(row.get('habits', [])) if key in LABELS)
-    lines = ['Prompt quality (last 24 hours)', f'{len(reviews)} prompts reviewed; average {score}/100.']
-    lines.extend(f'- {LABELS[key]} ({count}): {TIPS[key]}' for key, count in habits.most_common(3))
-    return '\n'.join(lines)
+    evidence = {'missing_context': 'State the context that would change the result.',
+                'mixed_intent': 'Separate the objectives and name the primary deliverable.',
+                'unclear_scope': 'Specify what is in scope and how the result will be judged.',
+                'unclear_audience': 'Say who will use the result and what they need from it.',
+                'implied_assumption': 'Spell out assumptions that could change the result.'}
+    habits = Counter(key for row in reviews for key in set(row.get('habits', []) + row.get('nuance', [])) if key in evidence)
+    if not habits:
+        return ''
+    key, count = habits.most_common(1)[0]
+    return f'Prompt coaching (last 24 hours)\n{evidence[key]} Flagged in {count} saved review(s).'
+
 
 
 def save_report(directory, report, now):
