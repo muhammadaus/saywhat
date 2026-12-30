@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 
 from .align import normalize, replacements, tokens
 from .confidence import confirmed_text
@@ -132,6 +133,23 @@ def _resolve(rt: Runtime, utt: dict) -> None:
         # (same utterance id, so PromptLog swaps rather than appends).
         rt.mark(utt, confirmed_text=meant)
         rt.coach(meant, utterance=utt)
+        queue = rt.daily_queue()
+        if queue and answers:
+            counts = {}
+            for sp in utt['spans']:
+                key = normalize(sp['heard'])
+                counts[key] = counts.get(key, 0) + 1
+            spans = []
+            for sp in utt['spans']:
+                key = normalize(sp['heard'])
+                term = answers.get(key, '')
+                if counts[key] == 1 and re.fullmatch(r"[A-Za-z][A-Za-z'-]{1,39}", term):
+                    spans.append({'term': term, 'start': sp['s'], 'end': sp['e']})
+            try:
+                queue.confirm(utt['id'], spans)
+            except (OSError, sqlite3.Error):
+                pass  # scheduled feedback must not block dictation
+
     rt.mark(utt, resolved=True, awaiting_repeat=None)
     stats = rt.store.get("stats", None) or {}
     stats["clarified"] = stats.get("clarified", 0) + 1

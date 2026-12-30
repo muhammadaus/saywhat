@@ -339,7 +339,7 @@ class Tools:
         if score is None and not tips:
             return ""
         return format_report([{"heard": heard, "score": score, "tips": tips}],
-                             heading="Pronunciation (latest voice note)")
+                             heading="Pronunciation (latest voice note)", confirmed_only=False)
 
     def _coach_text(self, sub: str) -> str:
         prompts = self.rt.prompts
