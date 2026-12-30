@@ -101,6 +101,7 @@ def test_recurring_habits_need_two_prompts(store):
 
 def test_dictated_prompt_is_reviewed_without_changing_the_turn(store):
     rt = runtime(store)
+    store.set("setup_offered", True)  # the one-time first-use suggestion is tested in test_setup.py
     utt = analyze([{"w": w, "p": 0.95, "s": 0.0, "e": 0.0} for w in RAMBLING.split()],
                   vocabulary=[], corrections={}, auto={}, threshold=0.6)
     rt.remember(utt)
