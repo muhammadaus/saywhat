@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>saywhat</title>
+<style>
+  :root { color-scheme: light dark; --line: #8886; --accent: #b3411f; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { font: 17px/1.45 system-ui, sans-serif; max-width: 34rem; margin: 0 auto; padding: 24px 16px; }
+  button, input, textarea { font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 10px; background: transparent; }
+  button { min-height: 44px; padding: 8px 16px; cursor: pointer; }
+  #copy { width: 100%; background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; margin-top: 12px; }
+  button[aria-pressed=true] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); font-weight: 600; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  textarea { width: 100%; min-height: 8rem; padding: 10px; resize: vertical; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+  .row input { flex: 1 1 11rem; min-width: 0; min-height: 44px; padding: 8px 12px; }
+  fieldset { border: 0; margin: 14px 0 0; padding: 0; } legend { padding: 0; }
+</style>
+</head>
+<body>
+<main>
+  <p id="status" role="status" aria-live="polite">Transcribing…</p>
+  <section id="result" hidden>
+    <div id="questions"></div>
+    <textarea id="text" aria-label="Your text"></textarea>
+    <button id="copy">Copy</button>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const say = (text) => { $("status").textContent = text; };
+let view = null, answers = {}, edited = false;
+
+async function load() {
+  let next;
+  try {
+    const response = await fetch(location.pathname + "/state");
+    next = await response.json();
+    if (!response.ok) return say(next.error);
+  } catch { say("Your server can't be reached. Is Tailscale on?"); return setTimeout(load, 3000); }
+  if (next.status === "working") return setTimeout(load, 700);
+  if (next.status === "failed") return say(next.error);
+  view = next;
+  $("result").hidden = false;
+  if (view.status === "done") { $("text").value = view.text; return say("Here is your text."); }
+  if (!view.garbled) $("questions").replaceChildren(...view.questions.map(drawQuestion));
+  refresh();
+}
+
+/* Everything from the server is set as text, never as HTML. */
+function element(tag, text, props = {}) { return Object.assign(document.createElement(tag), { textContent: text, ...props }); }
+
+function drawQuestion(question) {
+  const box = element("fieldset", "");
+  const row = element("div", "", { className: "row" });
+  const other = element("input", "", { type: "text", placeholder: "Other: type or spell it", maxLength: 64 });
+  other.setAttribute("aria-label", `Other word for ${question.heard}`);
+  const pick = (value) => {
+    if (value) answers[question.heard] = joinSpelled(value); else delete answers[question.heard];
+    for (const b of row.querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.textContent === value));
+    refresh();
+  };
+  for (const choice of question.choices) {
+    const button = element("button", choice, { type: "button", onclick: () => { other.value = ""; pick(choice); } });
+    button.setAttribute("aria-pressed", "false");
+    row.append(button);
+  }
+  other.oninput = () => pick(other.value.trim());
+  row.append(other);
+  box.append(element("legend", `What did you mean by “${question.heard}”? (${question.sure}% sure)`), row);
+  return box;
+}
+
+/* "k-u-b-e-c-t-l" typed under Other means the word it spells. */
+function joinSpelled(value) { return /^\w(?:[-.\s]+\w){2,}$/.test(value) ? value.replace(/[-.\s]+/g, "") : value; }
+
+function refresh() {
+  if (!edited) $("text").value = view.parts.map((part) => {
+    if (typeof part === "string") return part;
+    const word = answers[part.heard] || part.heard;
+    return part.tail && !word.endsWith(part.tail) ? word + part.tail : word;
+  }).join(" ");
+  $("questions").hidden = edited;
+  const open = view.questions.filter((q) => !answers[q.heard]).length;
+  if (view.garbled) say("Most of this was unclear. Fix the text, or record it again.");
+  else if (edited || !open) say("Here is your text.");
+  else say(open === 1 ? "One word was unclear. Which did you mean?" : `${open} words were unclear. Which did you mean?`);
+}
+
+/* navigator.clipboard needs HTTPS; over plain http inside your tailnet the older way still works. */
+async function copyText() {
+  if (navigator.clipboard) try { await navigator.clipboard.writeText($("text").value); return true; } catch { /* fall through */ }
+  $("text").select();
+  return document.execCommand("copy");
+}
+
+$("copy").onclick = async () => {
+  const copied = await copyText();
+  $("copy").textContent = copied ? "Copied" : "Copy";
+  setTimeout(() => { $("copy").textContent = "Copy"; }, 2000);
+  let note = copied ? "Copied. You can paste it anywhere." : "Select the text and copy it.";
+  if (view.status === "review") {
+    try {
+      const response = await fetch(location.pathname + "/done", {
+        method: "POST", keepalive: true, headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(edited ? { text: $("text").value } : { answers }),
+      });
+      if (!response.ok) throw new Error();
+      view = await response.json();
+      $("questions").hidden = true;
+    } catch { note += " Your answers were not saved, because the server can't be reached."; }
+  }
+  say(note);
+};
+$("text").oninput = () => { edited = true; if (view.status === "review") refresh(); };
+load();
+</script>
+</body>
+</html>

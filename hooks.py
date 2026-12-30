@@ -247,7 +247,17 @@ def _learn_outcome(rt: Runtime, sp: dict, chosen: str) -> None:
         rt.dictionary.reject(sp["heard"], top)
 
 
-def _learn_from_sentence(rt: Runtime, utt: dict, answer: str) -> int:
+def learn_word(rt: Runtime, sp: dict, answer: str) -> None:
+    """Learn from the user's own answer about one word saywhat flagged."""
+    heard = sp["heard"]
+    if normalize(heard) != normalize(answer):
+        rt.dictionary.record_correction(heard, answer)
+    elif sp["kind"] == "unfamiliar":
+        rt.dictionary.confirm_term(heard)  # a new word the user really said: learn it
+    _learn_outcome(rt, sp, answer)
+
+
+def learn_from_sentence(rt: Runtime, utt: dict, answer: str) -> int:
     """Learn the span-level differences between what was heard and the sentence the user chose."""
     flagged = {normalize(t) for sp in utt["spans"] for t in tokens(sp["heard"])}
     pairs = replacements(utt["text"], answer)
@@ -289,7 +299,7 @@ def make_post_tool_call(rt: Runtime):
                     continue
                 if len(answer) > MAX_SENTENCE_CHARS:
                     continue
-                _learn_from_sentence(rt, utt, answer)
+                learn_from_sentence(rt, utt, answer)
                 rt.mark(utt, sentence_answer=answer)
                 done = True
                 continue
@@ -304,13 +314,8 @@ def make_post_tool_call(rt: Runtime):
             answer = parse_spelling(answer) or answer
             if len(answer) > MAX_TERM_CHARS:
                 continue
-            heard = sp["heard"]
-            if normalize(heard) != normalize(answer):
-                rt.dictionary.record_correction(heard, answer)
-            elif sp["kind"] == "unfamiliar":
-                rt.dictionary.confirm_term(heard)  # a new word the user really said: learn it
-            _learn_outcome(rt, sp, answer)
-            word_answers[normalize(heard)] = answer
+            learn_word(rt, sp, answer)
+            word_answers[normalize(sp["heard"])] = answer
             done = True  # a same-word answer confirms it was heard right
         if word_answers:
             rt.mark(utt, answers=word_answers)

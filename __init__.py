@@ -10,7 +10,7 @@ reviews how each sent prompt was phrased (word choice and the whole prompt), for
 asks for afterwards.
 """
 
-from . import hooks, schemas
+from . import hooks, schemas, voice_inbox
 from .provider import Recognizer, SaywhatTranscriptionProvider, transcribe_utterance
 from .runtime import Runtime
 from .shared_state import SharedCoachingStore
@@ -53,3 +53,11 @@ def register(ctx, **kwargs):
                       handler=tools.dictionary, emoji="📖")
     ctx.register_command("saywhat", tools.command, description="saywhat status, practice, prompt coaching and dictionary",
                          args_hint="[practice <sentence> | practice stop | coach [summary|daily|clear] | teach <heard> = <term> | forget <term>]")
+
+    def make_inbox(folder):
+        inbox_rt = voice_inbox.InboxRuntime(rt.store, ctx.get_config)
+        return voice_inbox.VoiceInbox(
+            inbox_rt, lambda path: transcribe_utterance(inbox_rt, recognizer, path), folder)
+
+    ctx.register_cli_command(name="saywhat", help="saywhat voice input: transcribe recordings from your phone",
+                             setup_fn=voice_inbox.setup_cli, handler_fn=voice_inbox.make_cli_handler(make_inbox))

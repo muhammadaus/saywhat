@@ -355,6 +355,19 @@ def confirmed_text(utterance: dict, answers: dict[str, str]) -> str:
     return " ".join(parts)
 
 
+def confirmed_parts(utterance: dict) -> list:
+    """The pieces ``confirmed_text`` joins, for a page that shows picks as they are made: plain
+    strings, and ``{"heard", "tail"}`` where a flagged word (and its punctuation) goes."""
+    fixed = _fixed_words(utterance)
+    parts, idx = [], 0
+    for sp in utterance["spans"]:
+        parts.extend(w["w"] for w in fixed[idx:sp["i"]])
+        last = fixed[sp["j"] - 1]["w"]
+        parts.append({"heard": sp["heard"], "tail": last[len(_strip_punct(last)):]})
+        idx = sp["j"]
+    return parts + [w["w"] for w in fixed[idx:]]
+
+
 def hotword_terms(utterance: dict, limit: int = 12) -> list[str]:
     """Vocabulary candidates worth biasing a re-listen pass toward."""
     terms = []

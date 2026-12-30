@@ -220,6 +220,11 @@ A fix the *model* teaches is offered first but only becomes automatic once you c
 
 **Progress:** ask "how is my pronunciation improving?" (the `saywhat_progress` tool).
 
+## Transcribe from your iPhone
+
+`hermes saywhat listen` turns your server into a private transcriber: an iPhone Shortcut records you and sends the
+audio over Tailscale, and a page shows the text and asks about unclear words. See [docs/iphone.md](docs/iphone.md).
+
 ## Settings
 
 `plugins.entries.saywhat.settings` in `config.yaml`, or the plugin settings form in Hermes Desktop:
@@ -246,6 +251,9 @@ A fix the *model* teaches is offered first but only becomes automatic once you c
   Hugging Face (`huggingface.co`) into the Hugging Face cache. If you install Allosaurus, its first
   use downloads its phone model (a few hundred MB with PyTorch already installed by pip) from the
   Allosaurus GitHub releases into its package folder. Pronunciation analysis itself runs offline.
+- **`hermes saywhat listen` keeps recordings.** It is off unless you run it. It listens only on the machine's
+  Tailscale address or localhost, and saves each recording and its text in `~/saywhat-recordings` until you
+  delete them.
 - **Prompt coaching asks your LLM only when you ask for coaching.** The nuance read sends your last
   prompt and its local review to the model Hermes already uses; nothing is sent after ordinary prompts.
 - **Dictated turns carry extra context to your LLM.** For an uncertain dictation, the confidence
