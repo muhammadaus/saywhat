@@ -16,6 +16,14 @@ from .pronunciation import feedback
 from .runtime import Runtime
 
 MAX_TERM_CHARS = 64
+MAX_SETUP_TERMS = 200
+SETUP_HELP = """Your dictionary makes speech recognition expect your own words. List about 10 to 40 words and phrases
+you say often, especially ones it gets wrong, separated by commas:
+
+  /saywhat setup pull request, unit tests, staging, pgvector
+
+Or ask your agent: "suggest terms from this project for my voice dictionary". It shows you a list first,
+and you choose what to keep. Run setup again any time to add more; /saywhat forget <term> removes one."""
 MODEL_SPEED = 0.85  # model pronunciations are played a little slower than normal speech
 NUANCE_READ = (
     "Coach how the user phrased this prompt, at two levels, briefly and kindly. This is about phrasing "
@@ -243,6 +251,13 @@ class Tools:
                            mishearings=d.corrections(),
                            automatic=d.auto_corrections(self.rt.setting("auto_correct_after")),
                            never_automatic=d.rejected())
+            if action == "add" and args.get("terms"):
+                terms = args["terms"]
+                if not isinstance(terms, list) or len(terms) > MAX_SETUP_TERMS:
+                    return _err(f"terms must be a list of at most {MAX_SETUP_TERMS} words or phrases.")
+                good = [t for t in terms if isinstance(t, str) and 0 < len(t.strip()) <= MAX_TERM_CHARS]
+                new = d.add_terms(good)
+                return _ok(new=new, already_known=len(good) - len(new), skipped=len(terms) - len(good))
             if not term or len(term) > MAX_TERM_CHARS:
                 return _err(f"'{action}' needs a term of 1-{MAX_TERM_CHARS} characters.")
             if action == "add":
@@ -310,6 +325,16 @@ class Tools:
                 return prompt
             pronunciation = self._coach_pronunciation()
             return f"Prompt quality\n{prompt}\n\n{pronunciation}" if pronunciation else prompt
+        if verb == "setup":
+            terms = [t.strip() for t in rest.replace("\n", ",").split(",") if t.strip()]
+            if not terms:
+                return SETUP_HELP
+            out = json.loads(self._dictionary({"action": "add", "terms": terms}, user_confirmed=True))
+            if not out["success"]:
+                return out["error"]
+            note = f' Skipped {out["skipped"]} that were too long.' if out["skipped"] else ""
+            return (f'Added {len(out["new"])} to your dictionary' + (f': {", ".join(out["new"])}.' if out["new"] else ".")
+                    + note + f" It now has {len(self.rt.dictionary.terms())} terms.")
         if verb == "teach" and "=" in rest:
             heard, term = (part.strip() for part in rest.split("=", 1))
             out = json.loads(self._dictionary({"action": "teach", "term": term, "heard_as": heard}, user_confirmed=True))
@@ -400,6 +425,8 @@ class Tools:
         lines = ["saywhat: voice input that asks instead of guessing",
                  f"  personal terms: {len(d.terms())}   automatic fixes: {len(auto)}   "
                  f"clarified so far: {(self.rt.store.get('stats', None) or {}).get('clarified', 0)}"]
+        if d.needs_setup():
+            lines.append("  make your own dictionary: /saywhat setup <words and phrases you say often, separated by commas>")
         if cal["answers"] or cal["auto_inferred"]:
             right = f"{round(cal['best_guess_right'] * 100)}%" if cal["best_guess_right"] is not None else "n/a"
             lines.append(f"  best guess right: {right} of answers   corrected without asking: "
@@ -428,6 +455,6 @@ class Tools:
             top = ", ".join(r["label"].lower() for r in coaching["recurring"][:3]) or "none"
             lines.append(f'  prompt coaching: {coaching["prompts_reviewed"]} prompts reviewed, average prompt '
                          f'score {coaching["average"]}/100, recurring: {top}')
-        lines.append("  /saywhat practice <sentence> | practice stop | coach | teach <heard> = <term> | forget <term>")
+        lines.append("  /saywhat setup <terms> | practice <sentence> | practice stop | coach | teach <heard> = <term> | forget <term>")
         lines.append("  enable with: hermes config set stt.provider saywhat")
         return "\n".join(lines)

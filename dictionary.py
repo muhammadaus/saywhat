@@ -14,6 +14,8 @@ from .align import norm, normalize
 
 _KEY = "dictionary"
 HALF_LIFE_DAYS = 90  # a term unused for this long counts half as much when choosing recognizer hints
+HINT_TERMS = 40      # more than this and the recognizer starts dropping words
+HINT_CHARS = 600     # keeps the hint inside faster-whisper's 223-token hotword limit
 _DAY = 86400
 _LEXICON = Path(__file__).with_name("lexicon.txt")
 
@@ -29,6 +31,19 @@ def seed_lexicon() -> tuple[tuple[str, tuple[str, ...]], ...]:
         term, *aliases = [part.strip() for part in line.split("|")]
         entries.append((term, tuple(a for a in aliases if a)))
     return tuple(entries)
+
+
+def recognizer_hint(personal: list[str]) -> str | None:
+    """The vocabulary sentence that biases recognition toward the user's own terms (strongest first
+    in, last out: Whisper weighs the end most). It is written as a sentence because a bare word list
+    makes Whisper imitate a list: lower-case text, dropped articles."""
+    room, picked = HINT_CHARS, []
+    for term in personal[:HINT_TERMS]:
+        room -= len(term) + 2
+        if room < 0:
+            break
+        picked.append(term)
+    return f"Vocabulary: {', '.join(reversed(picked))}." if picked else None
 
 
 class PersonalDictionary:
@@ -59,6 +74,14 @@ class PersonalDictionary:
         entry["last"] = int(time.time())
         self._save(data)
         return entry["count"] == 1
+
+    def add_terms(self, terms: list[str]) -> list[str]:
+        """Add several terms at once; returns the ones that were new."""
+        return [t for t in dict.fromkeys(t.strip() for t in terms) if t and self.add_term(t, source="setup")]
+
+    def needs_setup(self) -> bool:
+        """The user has not put anything in the dictionary themselves yet."""
+        return not any(e.get("source") in ("setup", "manual") for e in self.terms().values())
 
     def confirm_term(self, term: str) -> None:
         """The user confirmed a word saywhat was unsure of exactly as heard: keep it as their term,

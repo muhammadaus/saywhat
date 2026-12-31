@@ -204,9 +204,11 @@ Coaching reviews the text you finally meant (after any `clarify` answer), never 
 pronunciation or pace, never changes your dictionary, and reports a *prompt score* that is separate
 from practice's clarity score.
 
-**Your dictionary:**
+**Your dictionary.** Make your own when you start: speech recognition gets much better at words it has been
+told to expect. saywhat comes with no preset list for this; it suggests setup once, on your first dictated message.
 
 ```
+/saywhat setup pull request, unit tests, staging, pgvector
 /saywhat                          status: terms, automatic fixes, hardest words
 /saywhat teach engine x = nginx   always turn "engine x" into nginx
 /saywhat forget nginx
@@ -214,6 +216,15 @@ from practice's clarity score.
 
 If saywhat corrected something without asking and got it wrong, just say so; the agent calls
 `saywhat_dictionary` with `reject`, and that pair is asked about from then on.
+
+List about 10 to 40 words and phrases you say often, especially ones it gets wrong. Recognition uses the 40
+you use most; much longer lists made it drop words in our tests. Not sure what to list? Ask the agent to *"suggest terms from this
+project for my voice dictionary"* and choose from what it shows you. Phrases help too: with "pull request" in
+your dictionary, hearing "full request" makes saywhat ask, even when the recognizer sounded sure.
+
+If you only dictate in English, set `language` to `en`: auto-detection sometimes took accented English for another
+language in our tests. If words are still missed, `whisper_model: small` was noticeably more accurate than `base`
+and took up to twice as long on a 4-core CPU.
 
 Or ask the agent ("add Supabase to my voice dictionary"). It uses the `saywhat_dictionary` tool.
 A fix the *model* teaches is offered first but only becomes automatic once you confirm it.

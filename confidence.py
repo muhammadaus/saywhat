@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from difflib import SequenceMatcher
 
 from .align import norm, normalize, opcodes, tokens
 from .phonetics import letters, similarity
@@ -19,10 +20,14 @@ AUTO_TRUST = 0.9         # never auto-correct a word the recognizer was this sur
 MAX_READINGS = 3         # leaves the 4th clarify slot for "pick word by word"
 READINGS_BEAM = MAX_READINGS * 4  # spare room for readings that dedupe to the same text
 PERSONAL_HEARD = 0.995   # above every other candidate (capped at 0.99): the user's own term, heard
+NEAR_MISS_SPELLING = 0.8  # and spelled about this alike
 PERSONAL_NEAR_MISS = 0.9  # confident words this close to a personal term are still questioned
 NEIGHBOUR_MAX_P = 0.95   # only a not-quite-sure neighbour may join a span
 GARBLED_SHARE = 0.5      # more than this share of words unclear: ask for the whole message again
 GARBLED_MIN = 3
+OWN_WORD_MIN = 0.1       # a word from the user's own terms heard at least this clearly is not questioned
+PHRASE_NEAR_MISS = 0.8   # "full request" this close to the user's "pull request" is questioned
+PHRASE_SCORE = 0.98      # offered above the words as heard, however sure the recognizer was
 _FUNCTION_WORDS = frozenset(
     "a an the to of in on at for with and or but is are was were be it this that then than "
     "i you we they he she my your our their me us them do does did can could will would "
@@ -61,8 +66,10 @@ def _match_terms(heard: str, vocabulary) -> list[tuple[str, float]]:
     return sorted(scored, key=lambda ts: -ts[1])
 
 
-def _apply_auto(words: list[dict], auto: dict[str, str]) -> tuple[list[dict], list[dict]]:
-    """Replace learned mishearings where the recognizer was not already confident."""
+def _apply_auto(words: list[dict], auto: dict[str, str], rejected=()) -> tuple[list[dict], list[dict]]:
+    """Replace learned mishearings where the recognizer was not already confident. A misheard phrase
+    ("full request") is made of real words, so the recognizer is often sure of it: there the user's
+    confirmations are enough, unless they ever said the phrase was right as heard."""
     if not auto:
         return words, []
     out, applied, i = [], [], 0
@@ -72,7 +79,7 @@ def _apply_auto(words: list[dict], auto: dict[str, str]) -> tuple[list[dict], li
             n = len(heard_tokens)
             window = words[i:i + n]
             if len(window) == n and [norm(w["w"]) for w in window] == heard_tokens \
-                    and min(w["p"] for w in window) < AUTO_TRUST:
+                    and (min(w["p"] for w in window) < AUTO_TRUST or (n > 1 and " ".join(heard_tokens) not in rejected)):
                 tail = window[-1]["w"][len(_strip_punct(window[-1]["w"])):] if window[-1]["w"] else ""
                 out.append(_word(chosen + tail, 1.0, window[0]["s"], window[-1]["e"]) | {"auto": _join(window)})
                 applied.append({"heard": _strip_punct(_join(window)), "chosen": chosen})
@@ -84,7 +91,42 @@ def _apply_auto(words: list[dict], auto: dict[str, str]) -> tuple[list[dict], li
     return out, applied
 
 
-def _suspect_words(words: list[dict], threshold: float, personal: tuple[str, ...]) -> list[int]:
+def _own_words(terms) -> frozenset[str]:
+    """Every word of the user's terms, normalized, singular and plural."""
+    words = {norm(w) for t in terms for w in t.split()} - {""}
+    return frozenset(words | {w + "s" for w in words})
+
+
+def _phrase_near_misses(words: list[dict], personal, rejected: dict) -> dict[int, tuple[int, str]]:
+    """start -> (end, term) where confidently heard words are nearly one of the user's own phrases and
+    share a word with it: "polar requests" for "pull request". Pairs the user kept are left alone."""
+    def singular(key):
+        return key[:-1] if key.endswith("s") else key
+
+    found = {}
+    for term in personal:
+        want = [singular(norm(w)) for w in term.split()]
+        if len(want) < 2:
+            continue
+        for i in range(len(words) - len(want) + 1):
+            window = words[i:i + len(want)]
+            have = [singular(norm(w["w"])) for w in window]
+            if have == want or not set(have) & set(want) or i in found or any(w.get("auto") for w in window):
+                continue
+            if any(w["w"][-1] in ",.!?;:" for w in window[:-1]) or \
+                    any(h != t and norm(w["w"]) in _FUNCTION_WORDS for h, t, w in zip(have, want, window)):
+                continue  # a pause splits the words, or it is plain grammar ("a request")
+            heard = _strip_punct(_join(window))
+            if norm(term) in {norm(t) for t in rejected.get(normalize(heard), ())}:
+                continue
+            if similarity(" ".join(have), " ".join(want)) >= PHRASE_NEAR_MISS:
+                plural = norm(heard).endswith("s") and not norm(term).endswith("s")
+                found[i] = (i + len(want), term + "s" if plural else term)
+    return found
+
+
+def _suspect_words(words: list[dict], threshold: float, personal: tuple[str, ...],
+                   own_words: frozenset = frozenset()) -> list[int]:
     """Indexes worth asking about: words the recognizer was unsure of, plus confident near-misses
     of the user's own terms ("gvector" when they say pgvector), which vocabulary biasing produces."""
     out = []
@@ -92,7 +134,13 @@ def _suspect_words(words: list[dict], threshold: float, personal: tuple[str, ...
         key = norm(w["w"])
         if not key or w.get("auto"):
             continue
-        near_miss = any(key != norm(t) and similarity(w["w"], t) >= PERSONAL_NEAR_MISS for t in personal)
+        if key in own_words:  # hearing the user's own word is evidence in itself
+            if w["p"] < min(threshold, OWN_WORD_MIN):
+                out.append(i)
+            continue
+        # Spelling must be close too: "taken" has the same consonants as "token" but is a real word.
+        near_miss = any(similarity(w["w"], t) >= PERSONAL_NEAR_MISS
+                        and SequenceMatcher(None, key, norm(t)).ratio() > NEAR_MISS_SPELLING for t in personal)
         if w["p"] < threshold or near_miss:
             out.append(i)
     return out
@@ -113,7 +161,8 @@ def _alt_replacement(words: list[dict], i: int, j: int, alt_text: str | None) ->
     return region if region and normalize(region) != normalize(" ".join(heard[i:j])) else None
 
 
-def _span(words, i, j, vocabulary, corrections, alt_text, max_candidates, threshold, personal=frozenset()):
+def _span(words, i, j, vocabulary, corrections, alt_text, max_candidates, threshold, personal=frozenset(),
+          phrase: str | None = None):
     heard = _strip_punct(_join(words[i:j]))
     p = min(w["p"] for w in words[i:j])
     cands: dict[str, dict] = {}
@@ -132,6 +181,8 @@ def _span(words, i, j, vocabulary, corrections, alt_text, max_candidates, thresh
 
     for chosen, count in corrections.get(normalize(heard), {}).items():
         offer(chosen, 0.8 + 0.05 * count, f"you picked this {count}x before", "learned")
+    if phrase:
+        offer(phrase, PHRASE_SCORE, "close to a phrase in your dictionary", "phrase")
     # The surer the recognizer was, the closer a sound-alike must be to be worth offering.
     bar = min(MIN_MATCH + (1 - MIN_MATCH) * 0.8 * min(p / threshold, 1.0), PERSONAL_NEAR_MISS)
     for term, score in _match_terms(heard, vocabulary)[:max_candidates]:
@@ -154,14 +205,14 @@ def _span(words, i, j, vocabulary, corrections, alt_text, max_candidates, thresh
             "kind": "ambiguous" if len(ranked) > 1 else "unfamiliar", "candidates": ranked}
 
 
-def _widen(words, i, j, vocabulary):
+def _widen(words, i, j, vocabulary, own_words=frozenset()):
     """Grow a span by one neighbour when the pair sounds like one term ("cooper netties")."""
     best_score = max((s for _, s in _match_terms(_join(words[i:j]), vocabulary)[:1]), default=0.0)
     for a, b in ((i - 1, j), (i, j + 1)):
         if a < 0 or b > len(words):
             continue
         neighbour = words[a] if a < i else words[b - 1]
-        if norm(neighbour["w"]) in _FUNCTION_WORDS or neighbour["p"] >= NEIGHBOUR_MAX_P:
+        if norm(neighbour["w"]) in _FUNCTION_WORDS or norm(neighbour["w"]) in own_words or neighbour["p"] >= NEIGHBOUR_MAX_P:
             continue
         top = _match_terms(_strip_punct(_join(words[a:b])), vocabulary)[:1]
         if top and top[0][1] >= max(WINDOW_BONUS, best_score + 0.05):
@@ -263,17 +314,27 @@ def analyze(words: list[dict], *, vocabulary, corrections: dict, auto: dict[str,
     user is asked to repeat or spell it). With ``infer_above`` set, an ambiguous span whose best
     candidate is strongly supported (see ``correction_prior``, calibrated by ``calibrator``) is
     corrected without asking and listed in ``auto`` with ``inferred: True``. ``personal`` are the
-    user's top terms (checked for near-misses); ``known`` is their whole dictionary, never asked
+    user's top terms (checked for near-misses, phrases included); ``known`` is their whole dictionary, never asked
     about when heard exactly.
     """
     raw_text = _join(words)
-    fixed, applied = _apply_auto(words, auto)
+    rejected = rejected or {}
+    fixed, applied = _apply_auto(words, auto, rejected)
     personal_keys = frozenset(norm(t) for t in (*personal, *known))
     spans = []
-    for idx in _suspect_words(fixed, threshold, tuple(personal)):
+    own_words = _own_words((*personal, *known))
+    phrases = _phrase_near_misses(fixed, personal, rejected)
+    within = {k: i for i, (j, _) in phrases.items() for k in range(i, j)}
+    suspects = _suspect_words(fixed, threshold, tuple(personal), own_words)
+    for idx in sorted({within.get(i, i) for i in suspects} | set(phrases)):
         if spans and idx < spans[-1]["j"]:
             continue
-        i, j = _widen(fixed, idx, idx + 1, vocabulary)
+        if idx in phrases:
+            j, term = phrases[idx]
+            spans.append(_span(fixed, idx, j, vocabulary, corrections, alt_text, max_candidates, threshold,
+                               personal_keys, phrase=term))
+            continue
+        i, j = _widen(fixed, idx, idx + 1, vocabulary, own_words)
         if spans and i < spans[-1]["j"]:
             i = spans[-1]["j"]
         spans.append(_span(fixed, i, j, vocabulary, corrections, alt_text, max_candidates, threshold,
@@ -292,11 +353,12 @@ def analyze(words: list[dict], *, vocabulary, corrections: dict, auto: dict[str,
             sp["confidence"] = correction_prior(sp, threshold)
     inferred: dict[int, str] = {}
     if infer_above is not None and not garbled:
-        rejected = rejected or {}
         for sp in spans:
             if sp["kind"] != "ambiguous" or sp["p"] >= threshold:
                 continue  # a confident near-miss of a personal term is always asked, never rewritten
             top = sp["candidates"][0]
+            if "phrase" in top["sources"]:
+                continue  # as heard is plausible too ("log the full request"): only the user can tell
             if len(set(top["sources"])) < 2 or norm(top["text"]) in {norm(t) for t in rejected.get(normalize(sp["heard"]), ())}:
                 continue
             if norm(sp["heard"]) in _FUNCTION_WORDS:

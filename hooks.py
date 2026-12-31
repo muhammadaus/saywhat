@@ -8,6 +8,7 @@ import sqlite3
 
 from .align import normalize, replacements, tokens
 from .confidence import confirmed_text
+from .dictionary import HINT_TERMS, recognizer_hint
 from .runtime import Runtime
 from .spelling import parse_spelling
 
@@ -17,7 +18,6 @@ REPEAT_CHOICE = "I'll say it again"
 MAX_QUESTIONS = 5          # clarify asks at most this many questions per call
 MAX_REPEAT_WORDS = 6       # a longer recording while waiting for a repeat is a new message
 _WORD_Q = re.compile(r"^saywhat: What did you mean by '(.+)'\?$")
-_PROMPT_TERMS = 40
 MAX_TERM_CHARS = 64        # longest word-level answer saywhat will learn
 MAX_SENTENCE_CHARS = 1000  # longest sentence answer saywhat will diff against what it heard
 
@@ -29,10 +29,10 @@ def word_question(heard: str) -> str:
 def make_pre_transcription(rt: Runtime):
     def pre_transcription(prompt=None, **kwargs):
         """Put the personal vocabulary in the recognizer prompt (most important last)."""
-        terms = rt.dictionary.prompt_terms(_PROMPT_TERMS)
+        terms = rt.dictionary.prompt_terms(HINT_TERMS)
         if not terms or rt.practice_target():  # practice is scored by a neutral listener
             return None
-        vocab = "Vocabulary: " + ", ".join(reversed(terms)) + "."
+        vocab = recognizer_hint(terms)  # the saywhat provider recognizes this and does not send it twice
         return {"prompt": f"{prompt.strip()} {vocab}" if prompt and prompt.strip() else vocab}
     return pre_transcription
 
@@ -51,6 +51,19 @@ def _fixes_line(utt: dict) -> list[str]:
                      "says one is wrong, call `saywhat_dictionary` with action \"reject\", term=<the correction> "
                      "and heard_as=<what was heard>, then use their wording.")
     return lines
+
+
+def _offer_setup(rt: Runtime, out: dict | None) -> dict | None:
+    """Suggest once, on the first dictated message, that the user makes their own dictionary."""
+    if rt.store.get("setup_offered", None) or not rt.dictionary.needs_setup():
+        return out
+    rt.store.set("setup_offered", True)
+    offer = (
+        "[saywhat] First dictation with saywhat. After you have dealt with the message, add one short line "
+        "suggesting the user makes their own voice dictionary: about 10 to 40 words and phrases they say often and "
+        "that get misheard, with `/saywhat setup pull request, pgvector, ...`. They can also ask you to suggest "
+        "terms from their project. Do not add any terms unless they ask. Say this only once.")
+    return {"context": f'{out["context"]}\n\n{offer}' if out else offer}
 
 
 def _garbled_context(utt: dict) -> str:
@@ -222,9 +235,9 @@ def make_pre_llm_call(rt: Runtime):
         if not utt["spans"]:
             rt.mark(utt, resolved=True)
             if utt["auto"]:
-                return {"context": "\n".join(["[saywhat] Dictated by voice."] + _fixes_line(utt))}
-            return None
-        return {"context": _clarify_context(utt)}
+                return _offer_setup(rt, {"context": "\n".join(["[saywhat] Dictated by voice."] + _fixes_line(utt))})
+            return _offer_setup(rt, None)
+        return _offer_setup(rt, {"context": _clarify_context(utt)})
     return pre_llm_call
 
 
