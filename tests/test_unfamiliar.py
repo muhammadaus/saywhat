@@ -4,8 +4,8 @@ import json
 
 from saywhat.calibration import Calibrator
 from saywhat.confidence import analyze
-from saywhat.hooks import (REPEAT_CHOICE, SENTENCE_Q, make_post_tool_call, make_pre_llm_call,
-                           word_question)
+from saywhat.hooks import (REPEAT_CHOICE, SENTENCE_Q, make_post_tool_call, make_pre_llm_call)
+from conftest import asked
 from saywhat.runtime import Runtime
 from saywhat.tools import Tools
 from test_hooks import clarify_result
@@ -41,7 +41,7 @@ def test_unfamiliar_word_without_candidates_is_asked(store):
     rt, u, ctx = setup(store)
     assert [(sp["heard"], sp["kind"]) for sp in u["spans"]] == [("zorblax", "unfamiliar")]
     text = ctx["context"]
-    assert word_question("zorblax") in text and REPEAT_CHOICE in text and "spell" in text
+    assert asked(u, "zorblax") in text and REPEAT_CHOICE in text and "spell" in text
     assert SENTENCE_Q not in text  # nothing to choose between: no sentence question
 
 
@@ -58,7 +58,7 @@ def test_unclear_function_words_and_fillers_are_not_asked(store):
 
 def test_spelled_answer_is_learned(store):
     rt, u, _ = setup(store)
-    make_post_tool_call(rt)(tool_name="clarify", result=clarify_result((word_question("zorblax"), "z-o-r-b-l-a-x-x")))
+    make_post_tool_call(rt)(tool_name="clarify", result=clarify_result((asked(u, "zorblax"), "z-o-r-b-l-a-x-x")))
     assert rt.dictionary.corrections() == {"zorblax": {"zorblaxx": 1}}
     assert rt.last_utterance()["confirmed_text"] == "Ping the zorblaxx server now."
     assert rt.last_utterance()["resolved"]
@@ -66,14 +66,14 @@ def test_spelled_answer_is_learned(store):
 
 def test_confirming_the_word_as_heard_adds_it_to_the_dictionary(store):
     rt, u, _ = setup(store)
-    make_post_tool_call(rt)(tool_name="clarify", result=clarify_result((word_question("zorblax"), "zorblax")))
+    make_post_tool_call(rt)(tool_name="clarify", result=clarify_result((asked(u, "zorblax"), "zorblax")))
     assert rt.dictionary.terms()["zorblax"]["source"] == "confirmed"
     assert utterance(rt, MSG)["spans"] == []  # never asked about again
 
 
 def test_say_it_again_then_repeat_by_voice(store):
     rt, u, _ = setup(store)
-    make_post_tool_call(rt)(tool_name="clarify", result=clarify_result((word_question("zorblax"), REPEAT_CHOICE)))
+    make_post_tool_call(rt)(tool_name="clarify", result=clarify_result((asked(u, "zorblax"), REPEAT_CHOICE)))
     assert not rt.last_utterance()["resolved"] and rt.awaiting_repeat() is u
     again = utterance(rt, words(("Zorblacks.", .91)))
     ctx = make_pre_llm_call(rt)(user_message=again["text"])["context"]
@@ -85,7 +85,7 @@ def test_say_it_again_then_repeat_by_voice(store):
 
 def test_repeat_by_spelling_it_out_loud(store):
     rt, u, _ = setup(store)
-    make_post_tool_call(rt)(tool_name="clarify", result=clarify_result((word_question("zorblax"), REPEAT_CHOICE)))
+    make_post_tool_call(rt)(tool_name="clarify", result=clarify_result((asked(u, "zorblax"), REPEAT_CHOICE)))
     spelled = utterance(rt, words(("Z.", .5), ("O.", .6), ("R.", .5), ("B.", .7), ("L.", .4), ("E.", .6), ("X.", .5)))
     ctx = make_pre_llm_call(rt)(user_message=spelled["text"])["context"]
     assert "spelled out" in ctx and u["confirmed_text"] == "Ping the zorblex server now."
@@ -93,18 +93,18 @@ def test_repeat_by_spelling_it_out_loud(store):
 
 def test_unclear_repeat_offers_both_hearings(store):
     rt, u, _ = setup(store)
-    make_post_tool_call(rt)(tool_name="clarify", result=clarify_result((word_question("zorblax"), REPEAT_CHOICE)))
+    make_post_tool_call(rt)(tool_name="clarify", result=clarify_result((asked(u, "zorblax"), REPEAT_CHOICE)))
     again = utterance(rt, words(("sorbacks", .3)))
     ctx = make_pre_llm_call(rt)(user_message=again["text"])["context"]
-    assert json.dumps([{"question": word_question("zorblax"), "choices": ["sorbacks", "zorblax"]}]) in ctx
+    assert json.dumps([{"question": asked(u, "zorblax"), "choices": ["sorbacks", "zorblax"]}]) in ctx
     assert not u["resolved"]
-    make_post_tool_call(rt)(tool_name="clarify", result=clarify_result((word_question("zorblax"), "Zorbex")))
+    make_post_tool_call(rt)(tool_name="clarify", result=clarify_result((asked(u, "zorblax"), "Zorbex")))
     assert u["resolved"] and u["confirmed_text"] == "Ping the Zorbex server now."
 
 
 def test_a_new_long_message_ends_the_wait(store):
     rt, u, _ = setup(store)
-    make_post_tool_call(rt)(tool_name="clarify", result=clarify_result((word_question("zorblax"), REPEAT_CHOICE)))
+    make_post_tool_call(rt)(tool_name="clarify", result=clarify_result((asked(u, "zorblax"), REPEAT_CHOICE)))
     new = utterance(rt, words(*[(w, .95) for w in "never mind, list the open pull requests instead".split()]))
     assert make_pre_llm_call(rt)(user_message=new["text"]) is None
     assert rt.awaiting_repeat() is None and new["consumed"]
@@ -116,9 +116,9 @@ def test_mixed_message_asks_sentence_and_unfamiliar_word_together(store):
                             ("zorblax", .3)))
     assert [sp["kind"] for sp in u["spans"]] == ["ambiguous", "unfamiliar"]
     ctx = make_pre_llm_call(rt)(user_message=u["text"])["context"]
-    assert SENTENCE_Q in ctx and word_question("zorblax") in ctx
+    assert SENTENCE_Q in ctx and asked(u, "zorblax") in ctx
     make_post_tool_call(rt)(tool_name="clarify", result=clarify_result(
-        (SENTENCE_Q, "Apply the kubectl patch to zorblax"), (word_question("zorblax"), "Zorbex")))
+        (SENTENCE_Q, "Apply the kubectl patch to zorblax"), (asked(u, "zorblax"), "Zorbex")))
     assert u["confirmed_text"] == "Apply the kubectl patch to Zorbex"
     assert rt.dictionary.corrections() == {"cubectal": {"kubectl": 1}, "zorblax": {"Zorbex": 1}}
 
@@ -163,7 +163,7 @@ def test_word_by_word_with_an_unfamiliar_answer_waits_for_the_word_round(store):
     make_pre_llm_call(rt)(user_message=u["text"])
     post = make_post_tool_call(rt)
     from saywhat.hooks import WORD_BY_WORD
-    post(tool_name="clarify", result=clarify_result((SENTENCE_Q, WORD_BY_WORD), (word_question("zorblax"), "Zorbex")))
+    post(tool_name="clarify", result=clarify_result((SENTENCE_Q, WORD_BY_WORD), (asked(u, "zorblax"), "Zorbex")))
     assert not u["resolved"]
-    post(tool_name="clarify", result=clarify_result((word_question("cubectal"), "kubectl")))
+    post(tool_name="clarify", result=clarify_result((asked(u, "cubectal"), "kubectl")))
     assert u["resolved"] and u["confirmed_text"] == "Apply the kubectl patch to Zorbex"
