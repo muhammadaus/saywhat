@@ -417,6 +417,13 @@ def confirmed_text(utterance: dict, answers: dict[str, str]) -> str:
     return " ".join(parts)
 
 
+def span_in_context(utterance: dict, sp: dict, around: int = 3) -> str:
+    """The flagged words with a few of their neighbours, to recognize the place in the sentence."""
+    fixed = _fixed_words(utterance)
+    start, end = max(sp["i"] - around, 0), min(sp["j"] + around, len(fixed))
+    return ("… " if start else "") + _join(fixed[start:end]) + (" …" if end < len(fixed) else "")
+
+
 def hotword_terms(utterance: dict, limit: int = 12) -> list[str]:
     """Vocabulary candidates worth biasing a re-listen pass toward."""
     terms = []
