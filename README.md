@@ -25,7 +25,8 @@ agent ─ saywhat: Which did you say?
           Other (type your answer)
 ```
 
-Choose "word by word" and you get one question per uncertain word (`"x"` → `EKS · ECS · x`). Every
+Choose "word by word" and you get one question per uncertain word, shown between the words around it
+(`'x' in: … manifest to the x cluster, then rerun …` → `EKS · ECS · x`). Every
 pick is learned. After three confirmations a mishearing is fixed silently. In testing, the same
 recording went from three uncertain words to zero questions over a few turns.
 

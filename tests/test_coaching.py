@@ -3,7 +3,8 @@ import json
 from saywhat.coaching import PromptLog, review_prompt
 from saywhat.confidence import analyze
 from saywhat.hooks import (SENTENCE_Q, WORD_BY_WORD, make_post_tool_call,
-                           make_pre_llm_call, word_question)
+                           make_pre_llm_call)
+from conftest import asked
 from saywhat.runtime import Runtime
 from saywhat.tools import Tools
 from test_confidence import WORDS
@@ -164,7 +165,7 @@ def test_word_confirmation_replaces_review(store):
     post(tool_name="clarify", result=json.dumps({"responses": [
         {"question": SENTENCE_Q, "status": "answered", "user_response": WORD_BY_WORD}]}))
     post(tool_name="clarify", result=json.dumps({"responses": [
-        {"question": word_question("x"), "status": "answered", "user_response": "EKS"}]}))
+        {"question": asked(utt, "x"), "status": "answered", "user_response": "EKS"}]}))
     assert rt.prompts.last()["text"] == "Deploy to the EKS cluster, then restart nginx."
     assert rt.prompts.summary()["prompts_reviewed"] == 1
 

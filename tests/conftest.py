@@ -33,3 +33,9 @@ class MemoryStore:
 @pytest.fixture
 def store():
     return MemoryStore()
+
+
+def asked(utterance, heard):
+    """The question saywhat asks about ``heard`` in this utterance."""
+    from saywhat.hooks import word_question
+    return word_question(utterance, next(sp for sp in utterance["spans"] if sp["heard"] == heard))

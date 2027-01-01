@@ -7,7 +7,7 @@ import re
 import sqlite3
 
 from .align import norm, normalize, replacements, tokens
-from .confidence import confirmed_text
+from .confidence import confirmed_text, span_in_context
 from .dictionary import HINT_TERMS, recognizer_hint
 from .runtime import Runtime
 from .spelling import parse_spelling
@@ -17,13 +17,17 @@ WORD_BY_WORD = "None of these: let me pick word by word"
 REPEAT_CHOICE = "I'll say it again"
 MAX_QUESTIONS = 5          # clarify asks at most this many questions per call
 MAX_REPEAT_WORDS = 6       # a longer recording while waiting for a repeat is a new message
-_WORD_Q = re.compile(r"^saywhat: What did you mean by '(.+)'\?$")
+_WORD_Q = re.compile(r"^saywhat: What did you mean by '(.+?)'(?:\?| in: .*)$")
 MAX_TERM_CHARS = 64        # longest word-level answer saywhat will learn
 MAX_SENTENCE_CHARS = 1000  # longest sentence answer saywhat will diff against what it heard
 
 
-def word_question(heard: str) -> str:
-    return f"saywhat: What did you mean by '{heard}'?"
+def word_question(utt: dict, sp: dict) -> str:
+    """Names the doubtful word and shows it between the words said before and after it."""
+    around = span_in_context(utt, sp)
+    if normalize(around) == normalize(sp["heard"]):  # nothing else was said
+        return f"saywhat: What did you mean by '{sp['heard']}'?"
+    return f"saywhat: What did you mean by '{sp['heard']}' in: {around}"
 
 
 def make_pre_transcription(rt: Runtime):
@@ -74,8 +78,8 @@ def _garbled_context(utt: dict) -> str:
         "heard, and ask them to say it again (a little slower, or closer to the microphone) or type it."])
 
 
-def _unfamiliar_question(sp: dict) -> dict:
-    return {"question": word_question(sp["heard"]), "choices": [sp["heard"], REPEAT_CHOICE]}
+def _unfamiliar_question(utt: dict, sp: dict) -> dict:
+    return {"question": word_question(utt, sp), "choices": [sp["heard"], REPEAT_CHOICE]}
 
 
 CONTEXT_CHECK = (
@@ -128,12 +132,12 @@ def _clarify_context(rt: Runtime, utt: dict) -> str:
     first = []
     if ambiguous:
         first.append({"question": SENTENCE_Q, "choices": utt["readings"] + [WORD_BY_WORD]})
-    first += [_unfamiliar_question(sp) for sp in unfamiliar][:MAX_QUESTIONS - len(first)]
+    first += [_unfamiliar_question(utt, sp) for sp in unfamiliar][:MAX_QUESTIONS - len(first)]
     lines += [CONTEXT_CHECK + "Call the `clarify` tool with exactly:" if by_context else
               "Before doing anything else, call the `clarify` tool with exactly:",
               "  questions=" + json.dumps(first, ensure_ascii=False)]
     if ambiguous:
-        words = [{"question": word_question(sp["heard"]), "choices": [c["text"] for c in sp["candidates"]]}
+        words = [{"question": word_question(utt, sp), "choices": [c["text"] for c in sp["candidates"]]}
                  for sp in ambiguous[:MAX_QUESTIONS]]
         lines += [
             "- If the sentence answer is one of the sentences, or a sentence the user typed, treat it as the "
@@ -211,11 +215,12 @@ def _handle_repeat(rt: Runtime, orig: dict, new: dict) -> dict | None:
         rt.mark(orig, awaiting_repeat=None, resolved=True)  # they moved on to a new message
         return None
     key = orig["awaiting_repeat"]
-    heard = next((sp["heard"] for sp in orig["spans"] if normalize(sp["heard"]) == key), None)
+    span = next((sp for sp in orig["spans"] if normalize(sp["heard"]) == key), None)
     rt.mark(new, consumed=True, resolved=True, repeat_of=orig["id"])
-    if heard is None:
+    if span is None:
         rt.mark(orig, awaiting_repeat=None)
         return None
+    heard = span["heard"]
     said = spelled or new["text"].strip().strip(",.!?;:\"'")
     clear = spelled is not None or (not new["spans"] and not new.get("garbled")
                                     and min((w["p"] for w in new["words"]), default=0) >= rt.setting("threshold"))
@@ -227,7 +232,7 @@ def _handle_repeat(rt: Runtime, orig: dict, new: dict) -> dict | None:
             f'[saywhat] This voice message is the user saying "{heard}" again (from their previous message), '
             f'not a new request, and it is still unclear: this time saywhat heard "{new["text"]}". Call '
             "`clarify` with exactly:\n  questions="
-            + json.dumps([{"question": word_question(heard), "choices": choices}], ensure_ascii=False)
+            + json.dumps([{"question": word_question(orig, span), "choices": choices}], ensure_ascii=False)
             + "\nTell the user they can also type the word or spell it under Other. Then repeat the full "
               "message back in one short line and carry on with it.")}
     if normalize(said) != key:

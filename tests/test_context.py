@@ -3,7 +3,7 @@
 import pytest
 
 from saywhat.confidence import analyze
-from saywhat.hooks import SENTENCE_Q, make_pre_llm_call, word_question
+from saywhat.hooks import SENTENCE_Q, make_pre_llm_call
 from saywhat.runtime import Runtime
 
 
@@ -41,7 +41,7 @@ def test_a_term_the_model_suggested_is_not_marked(store):
 
 def test_an_unknown_word_can_be_settled_by_context_too(store):
     text = context(store, "book the zorblax room", doubtful=["zorblax"])
-    assert "nothing similar is known\n" in text and word_question("zorblax") in text
+    assert "nothing similar is known\n" in text and "What did you mean by 'zorblax' in: book the zorblax room" in text
 
 
 @pytest.mark.parametrize("value", ["always", "Always"])
