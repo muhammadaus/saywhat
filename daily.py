@@ -1,4 +1,4 @@
-"""Opt-in daily pronunciation inbox, independent of the interactive practice loop."""
+"""The daily report, and the inbox of recordings it can check."""
 from __future__ import annotations
 
 import argparse
@@ -13,16 +13,14 @@ import tempfile
 import time
 
 MAX_CLIP_BYTES = 4 * 1024 * 1024
-MAX_PENDING = 30
-MAX_AGE = 86400
+MAX_PENDING = 100
+MAX_AGE = 2 * 86400  # longer than the day between two reports, so a late report still finds them
 AUDIO_SUFFIXES = {'.aac', '.flac', '.m4a', '.mp3', '.mp4', '.ogg', '.oga', '.opus', '.wav', '.webm'}
 
 
-class NoPronunciationScore(RuntimeError):
-    pass
-
-
 class DailyQueue:
+    """Recordings waiting for the daily report to check them, for a worker outside the Hermes process."""
+
     def __init__(self, path):
         self.path = Path(path).expanduser().resolve()
 
@@ -31,142 +29,71 @@ class DailyQueue:
         os.close(os.open(self.path, os.O_CREAT | os.O_WRONLY, 0o600))
         db = sqlite3.connect(self.path, timeout=10)
         db.execute('PRAGMA secure_delete=ON')
-        db.executescript('''
-            CREATE TABLE IF NOT EXISTS clips (
-                id TEXT PRIMARY KEY, audio BLOB, note TEXT NOT NULL, queued REAL NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS latest (
-                slot INTEGER PRIMARY KEY CHECK (slot=1), report TEXT NOT NULL
-            );
-        ''')
+        db.execute('CREATE TABLE IF NOT EXISTS clips ('
+                   'id TEXT PRIMARY KEY, audio BLOB, note TEXT NOT NULL, queued REAL NOT NULL)')
         return db
 
-    def save(self, path, utterance, words, *, language, accent):
+    def save(self, path, utterance, *, language, accent):
+        from . import recap
         path = Path(path)
-        heard = utterance.get('raw_text') or utterance.get('text') or ''
-        if not heard.strip() or path.suffix.lower() not in AUDIO_SUFFIXES:
+        if not utterance['words'] or path.suffix.lower() not in AUDIO_SUFFIXES:
             return False
         with path.open('rb') as audio:
             payload = audio.read(MAX_CLIP_BYTES + 1)
         if not 0 < len(payload) <= MAX_CLIP_BYTES:
             return False
-        note = {'language': language, 'accent': accent,
-                'suffix': path.suffix.lower()}
+        note = {**recap.describe(utterance, language=language, accent=accent), 'suffix': path.suffix.lower()}
         with closing(self._open()) as db, db:
             db.execute('BEGIN IMMEDIATE')
             db.execute('DELETE FROM clips WHERE queued < ?', (time.time() - MAX_AGE,))
-            if db.execute('SELECT count(*) FROM clips WHERE audio IS NOT NULL').fetchone()[0] >= MAX_PENDING:
-                return False
+            # Full: the oldest recordings make room, so today's speech is what gets checked.
+            db.execute('DELETE FROM clips WHERE audio IS NOT NULL AND id NOT IN (SELECT id FROM clips '
+                       'WHERE audio IS NOT NULL ORDER BY queued DESC LIMIT ?)', (MAX_PENDING - 1,))
             cursor = db.execute('INSERT OR IGNORE INTO clips VALUES (?, ?, ?, ?)',
                                 (utterance['id'], payload, json.dumps(note, ensure_ascii=False), time.time()))
             return cursor.rowcount == 1
 
-    def confirm(self, key, spans):
-        """Attach user-confirmed word targets to an existing opt-in recording."""
-        if not spans or not self.path.is_file():
-            return
-        with closing(self._open()) as db, db:
-            db.execute('BEGIN IMMEDIATE')
-            row = db.execute('SELECT note FROM clips WHERE id=? AND audio IS NOT NULL', (key,)).fetchone()
-            if row:
-                note = json.loads(row[0])
-                note['confirmed'] = spans[:12]
-                db.execute('UPDATE clips SET note=? WHERE id=?', (json.dumps(note), key))
-
-    def latest(self):
-        if not self.path.is_file():
-            return []
-        with closing(self._open()) as db:
-            row = db.execute('SELECT report FROM latest WHERE slot=1').fetchone()
-        return json.loads(row[0]) if row else []
-
-    def process(self, analyzer):
-        """Score the current inbox, leaving failures queued and removing successful audio."""
+    def process(self, analyzer, store, ordinary=None):
+        """Add the waiting recordings to the pronunciation recap in ``store``, deleting each one once it is
+        checked. Returns how many were checked; the rest stay for the next run."""
         import fcntl
-        from .pronunciation import feedback
+        from . import recap
+        from .prosody import load_audio
 
+        problem = recap.missing()
+        if problem:
+            recap.note_status(store, problem=problem)
+            return 0
         self.path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
         lock = self.path.with_suffix(self.path.suffix + '.lock')
-        with os.fdopen(os.open(lock, os.O_CREAT | os.O_RDWR, 0o600), 'r+b') as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            with closing(self._open()) as db:
-                with db:
-                    db.execute('DELETE FROM clips WHERE queued < ?', (time.time() - MAX_AGE,))
-                ids = db.execute('SELECT id FROM clips WHERE audio IS NOT NULL ORDER BY queued').fetchall()
-                return self._batch(db, ids, analyzer, feedback)
-
-    @staticmethod
-    def _batch(db, ids, analyzer, feedback):
-        done = []
-        attempted = False
-        with tempfile.TemporaryDirectory(prefix='saywhat-daily-') as tmp:
-            for (key,) in ids:
-                audio, raw = db.execute('SELECT audio, note FROM clips WHERE id=?', (key,)).fetchone()
-                note = json.loads(raw)
-                if not note.get('confirmed'):
-                    continue
-                attempted = True
-                path = Path(tmp) / ('recording' + note['suffix'])
-                path.write_bytes(audio)
-                from .prosody import load_audio, SR
-                try:
-                    samples = load_audio(str(path))
-                except Exception:
-                    continue
-                for span in note['confirmed']:
-                    start, end = span['start'], span['end']
-                    if not 0 <= start < end <= len(samples) / SR + .02:
-                        continue
-                    target = span['term']
-                    result = analyzer.analyze(samples[int(start * SR):int((end + .08) * SR)], target, [],
-                                              language=note['language'], accent=note['accent'])
-                    score = result.get('phoneme_accuracy')
-                    if not isinstance(score, (int, float)) or not 0 <= score <= 100 or not result.get('words'):
-                        continue
-                    focus = [target] if any(i.get('confidence') in ('medium', 'high')
-                                             for w in result['words'] for i in w.get('issues', [])) else []
-                    done.append((key, {'heard': '', 'target': target, 'score': score,
-                                       'tips': feedback(result) if focus else [], 'focus': focus}))
-        if attempted and not done:
-            raise NoPronunciationScore('No confirmed targets produced a phoneme score; recordings are still queued.')
-        report = [result for _, result in done]
-        if report:
+        checked = 0
+        with os.fdopen(os.open(lock, os.O_CREAT | os.O_RDWR, 0o600), 'r+b') as handle, \
+                tempfile.TemporaryDirectory(prefix='saywhat-daily-') as tmp, closing(self._open()) as db:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return 0  # another run is already checking them
             with db:
-                db.executemany("UPDATE clips SET audio=NULL, note='' WHERE id=?", [(key,) for key, _ in done])
-                db.execute('INSERT OR REPLACE INTO latest VALUES (1, ?)', (json.dumps(report, ensure_ascii=False),))
-                db.execute('DELETE FROM clips WHERE audio IS NULL AND queued < ?', (time.time() - 7 * 86400,))
-        return report
-
-
-def format_report(report, *, heading='SayWhat daily pronunciation', confirmed_only=True):
-    sections = []
-    for note in report:
-        if confirmed_only and (not note.get("target") or not note.get("focus")):
-            continue
-        lines = [f'Confirmed target: {note["target"]}' if confirmed_only else f'I heard: {note["heard"]}']
-        if note['score'] is not None:
-            lines.append(f'Sound match: {note["score"]}/100 (estimate vs. the analysis reference).')
-        lines.extend('- ' + tip for tip in note['tips'])
-        sections.append('\n'.join(lines))
-    return heading + '\n\n' + '\n\n'.join(sections) if sections else ''
-
-
-def format_practice(report):
-    if not report:
-        return 'No daily pronunciation results yet. Come back after the next batch.'
-    focus = list(dict.fromkeys(word for note in report for word in note['focus']))
-    lines = ['Practice from your latest daily results:']
-    if focus:
-        lines.append('Words to revisit: ' + ', '.join(focus))
-    for note in report:
-        if note['tips']:
-            if not note.get('target'):
-                continue
-            lines.append('- Confirmed target: ' + note['target'])
-            lines.extend('  ' + tip for tip in note['tips'])
-    if len(lines) == 1:
-        lines.append('No specific practice targets were flagged.')
-    return '\n'.join(lines)
+                db.execute('DELETE FROM clips WHERE queued < ?', (time.time() - MAX_AGE,))
+            for (key,) in db.execute('SELECT id FROM clips WHERE audio IS NOT NULL ORDER BY queued').fetchall():
+                row = db.execute('SELECT audio, note FROM clips WHERE id=?', (key,)).fetchone()
+                if row is None or row[0] is None:
+                    continue  # made room for a newer one meanwhile
+                note = json.loads(row[1])
+                if 'words' in note:  # saved by an older version otherwise: nothing to check it against
+                    path = Path(tmp) / ('recording' + note['suffix'])
+                    path.write_bytes(row[0])
+                    try:
+                        samples = load_audio(str(path))
+                    except Exception as exc:
+                        recap.note_status(store, problem=f'A saved recording could not be read ({type(exc).__name__}).')
+                        continue
+                    if not recap.collect(store, analyzer, samples, note, ordinary):
+                        continue
+                    checked += 1
+                with db:  # the id stays for a while, so the same recording is not counted twice
+                    db.execute("UPDATE clips SET audio=NULL, note='' WHERE id=?", (key,))
+        return checked
 
 
 def format_prompt_quality(store, now):
@@ -197,32 +124,29 @@ def save_report(directory, report, now):
 
 
 def main():
+    from . import recap
     from .shared_state import SharedCoachingStore
 
-    parser = argparse.ArgumentParser(description='Report on daily prompt quality and optionally score queued pronunciation.')
-    parser.add_argument('queue', nargs='?', help='Opt in to pronunciation: pass the SQLite path configured in the plugin')
+    parser = argparse.ArgumentParser(description='Report on today\'s dictation, pronunciation and prompts.')
+    parser.add_argument('queue', nargs='?', help='The inbox of saved recordings (default: the one the plugin is set to use)')
     parser.add_argument('--coaching-store', help='Override the usual local shared coaching history path')
     parser.add_argument('--report-dir', help='Save the report as a private dated text file in this directory')
-    parser.add_argument('--latest', action='store_true', help='Reprint the last pronunciation batch without scoring')
+    parser.add_argument('--latest', action='store_true', help='Show the pronunciation recap without checking new recordings')
     args = parser.parse_args()
     now = time.time()
+    store = SharedCoachingStore(args.coaching_store)
+    known = recap.status(store)
+    inbox = args.queue or (known.get('queue') if known.get('mode') == 'daily' else None)
+    if inbox and not args.latest:
+        from .context import SentenceModel
+        from .pronunciation import PronunciationAnalyzer
+        DailyQueue(inbox).process(PronunciationAnalyzer(), store, SentenceModel().voucher())
+    pronunciation = '' if known.get('mode') == 'off' else recap.text(store, now=now)
     if args.latest:
-        if not args.queue:
-            parser.error('--latest requires a pronunciation queue')
-        report = format_report(DailyQueue(args.queue).latest())
+        report = pronunciation
     else:
         from .review import format_daily
-        store = SharedCoachingStore(args.coaching_store)
-        sections = ['\n\n'.join(filter(None, [format_daily(store, now), format_prompt_quality(store, now)]))]
-        if args.queue:
-            from .pronunciation import PronunciationAnalyzer
-            try:
-                sections.append(format_report(DailyQueue(args.queue).process(PronunciationAnalyzer())))
-            except NoPronunciationScore:
-                if not sections[0]:
-                    raise
-                sections.append('Pronunciation: no score available; recordings are still queued for retry.')
-        report = '\n\n'.join(filter(None, sections))
+        report = '\n\n'.join(filter(None, [format_daily(store, now), pronunciation, format_prompt_quality(store, now)]))
     if report:
         if args.report_dir:
             save_report(args.report_dir, report, now)

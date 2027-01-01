@@ -5,6 +5,7 @@ from saywhat.confidence import analyze
 from saywhat.hooks import (SENTENCE_Q, WORD_BY_WORD, make_post_tool_call,
                            make_pre_llm_call)
 from conftest import asked
+from saywhat import recap
 from saywhat.runtime import Runtime
 from saywhat.tools import Tools
 from test_confidence import WORDS
@@ -206,22 +207,17 @@ def test_word_level_nuance_checks():
     assert "Precise wording" not in " ".join(r["strengths"])
 
 
-def test_coach_shows_prompt_quality_and_latest_pronunciation_without_daily_mode(store):
+def test_coach_adds_the_pronunciation_recap_once_there_is_one(store):
     rt = runtime(store)
     tools = tools_for(rt)
     rt.prompts.record(review_prompt(RAMBLING), RAMBLING, "typed")
-    heard = "I think so. Are you sure?"
-    rt.remember({"id": "voice1", "raw_text": heard, "text": heard, "spans": [],
-                 "pronunciation": {"text": "I think so.", "phoneme_accuracy": 85, "words": []}})
     out = tools.command("coach")
-    assert "prompt score" in out
-    assert "Pronunciation (latest voice note)" in out
-    assert f"I heard: {heard}" in out and "85/100" in out
-    assert "85/100" in tools.command("coach summary")
+    assert "prompt score" in out and "Your pronunciation" not in out
+    recap.save(store, {"clips": 9, "words": 60, "sounds": {}, "doubtful": {}})
+    assert "No sound stood out" in tools.command("coach")
     assert tools.command("coach clear") == "Cleared your prompt coaching history."
     out = tools.command("coach")
-    assert "No prompt reviewed yet" in out and "85/100" in out
-
+    assert "No prompt reviewed yet" in out and "No sound stood out" in out
 
 def test_coach_daily_offers_opt_in_options_without_changing_state(store):
     rt = runtime(store)

@@ -11,6 +11,7 @@ import sys
 import time
 from typing import Callable
 
+from . import recap
 from .align import normalize
 from .coaching import NUANCE_TAGS
 from .practice import PracticeLog, add_pronunciation, score_attempt, tally_sounds
@@ -198,6 +199,7 @@ class Tools:
                        clarified=(self.rt.store.get("stats", None) or {}).get("clarified", 0),
                        recognition=self.rt.calibrator.report(),
                        misheard_words=self.rt.words.summary(),
+                       pronunciation_recap=recap.text(self.rt.coaching_store),
                        pronunciation_engines=self.rt.pronunciation.status())
         except Exception as exc:
             return _err(f"saywhat_progress: {exc}")
@@ -304,9 +306,7 @@ class Tools:
         if verb == "practice":
             rest = rest.strip()
             if not rest and self.rt.pronunciation_mode() == "daily":
-                from .daily import format_practice
-                queue = self.rt.daily_queue()
-                return format_practice(queue.latest()) if queue else "Set daily_queue_path to use saved daily results."
+                return recap.text(self.rt.coaching_store)
             if rest in ("", "stop"):
                 return self._summary(json.loads(self.practice({"action": "stop"})))
             json.loads(self.practice({"action": "start", "text": rest}))
@@ -320,9 +320,9 @@ class Tools:
                     "/saywhat practice shows what to work on. Neither command starts a batch.\n\n"
                     "Would you like to keep batching off, save dated reports locally, or also send them "
                     "to a private Telegram chat or a private Discord destination? "
-                    "Should the report also include pronunciation (which saves voice clips for scoring)?\n"
+                    "The report includes your pronunciation recap.\n"
                     "Ask your Hermes agent to set it up. Confirm the profile, time and time zone, and "
-                    "the exact destination before creating a schedule or sending any transcripts. "
+                    "the exact destination before creating a schedule. "
                     "Nothing was changed by this command."
                 )
             prompt = self._coach_text(sub)
@@ -330,6 +330,11 @@ class Tools:
                 return prompt
             pronunciation = self._coach_pronunciation()
             return f"Prompt quality\n{prompt}\n\n{pronunciation}" if pronunciation else prompt
+        if verb == "recap":
+            if rest.strip() == "clear":
+                recap.clear(self.rt.coaching_store)
+                return "Cleared what the pronunciation recap had collected."
+            return recap.text(self.rt.coaching_store)
         if verb == "review":
             return self._review_words(rest.strip())
         if verb == "setup":
@@ -373,26 +378,11 @@ class Tools:
         return f'Noted: you said "{entry["meant"]}", not "{entry["heard"]}". saywhat will offer it next time.'
 
     def _coach_pronunciation(self) -> str:
-        """Display saved feedback only; a coach request never analyzes or records audio."""
-        from .daily import format_report
-
-        mode = self.rt.pronunciation_mode()
-        if mode == "off":
+        """The recap, once there is one. A coach request never analyzes or records audio."""
+        store = self.rt.coaching_store
+        if self.rt.pronunciation_mode() == "off" or not recap.recap(store)["enough"]:
             return ""
-        if mode == "daily":
-            queue = self.rt.daily_queue()
-            return format_report(queue.latest(), heading="Pronunciation (latest local batch)") if queue else ""
-        utterance = self.rt.last_utterance() or {}
-        analyzed = utterance.get("pronunciation") or {}
-        heard = utterance.get("raw_text") or utterance.get("text")
-        if not heard or not analyzed or analyzed.get("pending"):
-            return ""
-        score = analyzed.get("phoneme_accuracy")
-        tips = feedback(analyzed)
-        if score is None and not tips:
-            return ""
-        return format_report([{"heard": heard, "score": score, "tips": tips}],
-                             heading="Pronunciation (latest voice note)", confirmed_only=False)
+        return recap.text(store)
 
     def _coach_text(self, sub: str) -> str:
         prompts = self.rt.prompts
@@ -474,6 +464,8 @@ class Tools:
                      + ("phones + stress + intonation" if engines["phonemes"] else
                         "intonation only (missing: " + ", ".join(
                             k for k in ("allosaurus", "espeak") if not engines["installed"][k]) + ")"))
+        problem = recap.status(self.rt.coaching_store).get("problem")
+        lines.append("  pronunciation recap: " + (problem or "see it with /saywhat recap"))
         waiting = len(self.rt.words.unconfirmed(SHOW_DAYS))
         if waiting:
             lines.append(f"  doubtful words to look back on: {waiting}   see them with /saywhat review")
@@ -486,6 +478,6 @@ class Tools:
             top = ", ".join(r["label"].lower() for r in coaching["recurring"][:3]) or "none"
             lines.append(f'  prompt coaching: {coaching["prompts_reviewed"]} prompts reviewed, average prompt '
                          f'score {coaching["average"]}/100, recurring: {top}')
-        lines.append("  /saywhat setup <terms> | practice <sentence> | practice stop | coach | review | teach <heard> = <term> | forget <term>")
+        lines.append("  /saywhat setup <terms> | practice <sentence> | practice stop | coach | review | recap | teach <heard> = <term> | forget <term>")
         lines.append("  enable with: hermes config set stt.provider saywhat")
         return "\n".join(lines)
