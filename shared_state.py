@@ -2,7 +2,8 @@
 
 Voice recognition needs to remain specific to the active Hermes profile, but prompt
 phrasing habits are useful across the user's profiles. This store therefore holds
-only the prompt-coaching history at one user-level path.
+the prompt-coaching history at one user-level path, and the doubtful words kept for
+review (review.py), which the daily report and the phone transcriber also need.
 """
 
 from __future__ import annotations

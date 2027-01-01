@@ -48,7 +48,7 @@ and says in one short line how it read the word, so you can object. It asks when
 to different actions, and when the word decides what gets deleted, sent, paid for, published or deployed. Terms in
 your dictionary are marked for it, so "open the full request and read the review comments" can be read as "pull
 request" without a question, while "log the full request body" can stay as you said it. Nothing is added to your dictionary from a word
-settled this way; only your own answers teach it. Set `ask_back` to `always` to be asked about every doubtful word.
+settled this way; only your own answers teach it. These words wait in `/saywhat review`, so you can check them later. Set `ask_back` to `always` to be asked about every doubtful word.
 
 When most of a message is unclear, saywhat asks you to say the whole thing again instead of
 asking word by word.
@@ -190,6 +190,21 @@ with that word, and normal accent variation is left alone (weak vowels, diphthon
 `reference_accent` to `en-gb` (or any eSpeak voice) to compare against another. The thresholds have
 not yet been benchmarked on a corpus of real learner speech.
 
+**Look back on misheard words.** Every word saywhat was unsure of is kept with the words around it, from Hermes and
+from your iPhone, whether it asked, settled the word from the sentence, or fixed it:
+
+```
+/saywhat review              what was misread and what you meant, a tip for each, and the words still unconfirmed
+/saywhat review 1 = drive    number 1 was wrong: you said "drive"
+/saywhat review 1 ok         number 1 was right as heard
+/saywhat review clear        delete these words (your dictionary stays)
+```
+
+A word you weren't asked about, or didn't answer, stays *unconfirmed*: it isn't counted as a mistake and never
+teaches your dictionary until you say which it was. You can also ask the agent *"which words did it mishear this
+week?"*; it can discuss them but not confirm them. A word saywhat heard wrongly while sounding sure can't be listed,
+because nothing marked it as doubtful.
+
 **Prompt coaching** (after the fact, never mid-conversation):
 
 ```
@@ -303,9 +318,13 @@ audio over Tailscale, asks about unclear words in a small list, and copies the t
   `~/.hermes/plugin-data/saywhat/shared-coaching.json`): prompt-coaching scores and habit names for
   your last 50 prompts across all profiles. Voice/dictated and typed prompts are kept as separate
   sources in that reflection, so the summary can distinguish general prompting habits from voice
-  activity. Only the text of the most recent prompt is kept. `/saywhat coach clear` clears this
+  activity. Only the text of the most recent prompt is kept in full. `/saywhat coach clear` clears this
   shared coaching history for every profile. Set `HERMES_SAYWHAT_SHARED_COACHING_PATH` to relocate
   the shared local file.
+- **Words kept for review** (same shared file): the doubtful words of the last 30 days, at most 300, each with up to
+  five words on either side. All your profiles can show them. `/saywhat review clear` deletes them. If you schedule the
+  daily report, it lists the misread words you confirmed and how many are waiting, without their sentences, and goes
+  wherever you send that report.
 - **Files read:** only an `audio_path` you or the agent pass to `saywhat_practice`, and only if it
   is an existing local audio file. URLs and other FFmpeg inputs are refused.
 - **Pronunciation analysis** keeps only findings (which sounds, stress and melody, and counts of the

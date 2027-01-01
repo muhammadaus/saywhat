@@ -37,7 +37,9 @@ PROGRESS = {
         "The user's speaking profile from saywhat: practised phrases with score trends, the words they "
         "most often aren't understood on, the sounds and word stress that keep coming out "
         "differently, the vocabulary saywhat has learned, and mishearings it now "
-        "corrects automatically. Use when the user asks how their speaking or dictation is improving. "
+        "corrects automatically. misheard_words lists words misread in the last days with the words around them, and "
+        "the ones still unconfirmed: saywhat was unsure and the user has not said whether they are right, so never "
+        "present those as mistakes. The user settles them with /saywhat review. Use when the user asks how their speaking or dictation is improving, or which words were misheard. "
         "Prompt phrasing is separate: saywhat_prompt_coach action 'summary'."),
     "parameters": {"type": "object", "properties": {}},
 }

@@ -33,7 +33,8 @@ class _LazyState:
 
 
 def register(ctx, **kwargs):
-    rt = Runtime(_LazyState(ctx), ctx.get_config, coaching_store=SharedCoachingStore())
+    shared = SharedCoachingStore()
+    rt = Runtime(_LazyState(ctx), ctx.get_config, coaching_store=shared)
     recognizer = Recognizer()
     ctx.register_transcription_provider(SaywhatTranscriptionProvider(rt, recognizer))
 
@@ -52,10 +53,10 @@ def register(ctx, **kwargs):
     ctx.register_tool(name="saywhat_dictionary", toolset=TOOLSET, schema=schemas.DICTIONARY,
                       handler=tools.dictionary, emoji="📖")
     ctx.register_command("saywhat", tools.command, description="saywhat status, practice, prompt coaching and dictionary",
-                         args_hint="[setup <terms> | practice <sentence> | practice stop | coach [summary|daily|clear] | teach <heard> = <term> | forget <term>]")
+                         args_hint="[setup <terms> | practice <sentence> | practice stop | coach [summary|daily|clear] | review | teach <heard> = <term> | forget <term>]")
 
     def make_inbox(folder):
-        inbox_rt = voice_inbox.InboxRuntime(rt.store, ctx.get_config)
+        inbox_rt = voice_inbox.InboxRuntime(rt.store, ctx.get_config, coaching_store=shared)
         return voice_inbox.VoiceInbox(
             inbox_rt, lambda path: transcribe_utterance(inbox_rt, recognizer, path), folder)
 

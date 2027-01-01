@@ -106,6 +106,10 @@ def transcribe_utterance(runtime: Runtime, recognizer: Recognizer, file_path: st
         d.touch(utterance["text"])
         if any(a.get("inferred") for a in utterance["auto"]):
             runtime.calibrator.record_inferred(sum(1 for a in utterance["auto"] if a.get("inferred")))
+        try:
+            runtime.words.log(utterance, runtime.source)
+        except Exception:  # a review must never cost the user their dictation
+            logging.getLogger(__name__).warning("saywhat could not keep the doubtful words for review", exc_info=True)
     _pronunciation(runtime, utterance, file_path, words, target or runtime.practice_target())
     runtime.remember(utterance)
     return utterance

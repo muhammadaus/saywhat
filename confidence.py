@@ -454,7 +454,7 @@ def settle_by_context(utterance: dict, model, own=()) -> None:
     obvious = [sp for sp in spans if settled(sp)]
     if obvious:
         utterance["spans"] = [sp for sp in spans if sp not in obvious]
-        utterance["settled"] = [sp["heard"] for sp in obvious]
+        utterance["settled"] = obvious
         utterance["readings"] = (_readings(words, utterance["spans"])
                                  if any(sp["kind"] == "ambiguous" for sp in utterance["spans"]) else [])
 

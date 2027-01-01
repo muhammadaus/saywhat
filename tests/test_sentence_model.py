@@ -40,7 +40,7 @@ def left_to_ask(utt, model, own=()):
 def test_an_everyday_word_that_fits_is_not_asked():
     utt = heard(SAID, ["read"])
     assert utt["spans"] and left_to_ask(utt, Model(read=-2)) == []
-    assert utt["settled"] == ["read"] and utt["text"] == SAID and utt["readings"] == []
+    assert [sp["heard"] for sp in utt["settled"]] == ["read"] and utt["text"] == SAID and utt["readings"] == []
 
 
 def test_a_word_that_does_not_fit_or_cannot_be_judged_is_asked():

@@ -61,7 +61,7 @@ def _settled_line(utt: dict) -> list[str]:
     """Words the sentence model cleared. The agent should not ask about them, but it knows what acting on one would do."""
     if not utt.get("settled"):
         return []
-    return ["Heard faintly, but fitting the sentence: " + ", ".join(f'"{w}"' for w in dict.fromkeys(utt["settled"]))
+    return ["Heard faintly, but fitting the sentence: " + ", ".join(f'"{w}"' for w in dict.fromkeys(sp["heard"] for sp in utt["settled"]))
             + ". Do not ask about or mention these, unless the word decides what gets deleted, overwritten, sent, "
               "paid for, published or deployed."]
 
@@ -190,6 +190,9 @@ def _resolve(rt: Runtime, utt: dict) -> None:
         # Re-review what the user actually meant, replacing the review of what was heard
         # (same utterance id, so PromptLog swaps rather than appends).
         rt.mark(utt, confirmed_text=meant)
+        pairs = replacements(utt["text"], utt["sentence_answer"]) if utt.get("sentence_answer") else None
+        said = {normalize(sp["heard"]): _span_choice(sp, pairs) for sp in utt["spans"]} if pairs is not None else {}
+        rt.words.confirm(utt["id"], {**said, **answers})
         rt.coach(meant, utterance=utt)
         queue = rt.daily_queue()
         if queue and answers:
@@ -223,6 +226,7 @@ def _handle_repeat(rt: Runtime, orig: dict, new: dict) -> dict | None:
     key = orig["awaiting_repeat"]
     span = next((sp for sp in orig["spans"] if normalize(sp["heard"]) == key), None)
     rt.mark(new, consumed=True, resolved=True, repeat_of=orig["id"])
+    rt.words.forget(new["id"])
     if span is None:
         rt.mark(orig, awaiting_repeat=None)
         return None

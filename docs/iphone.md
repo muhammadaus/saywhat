@@ -64,6 +64,9 @@ If most of a recording was unclear, or nothing was heard, a single list says so.
 whose meaning is obvious. Here only a small English model on your server checks whether each doubtful word fits its
 sentence. It clears most everyday words, but it doesn't know technical terms well, so those are still asked about.
 
+**Look back later.** Every doubtful word is kept with the words around it, including the ones it didn't ask about and
+lists you cancelled. Type `/saywhat review` in Hermes to see them and to say which were wrong.
+
 ## Where your voice is kept
 
 Every recording stays in `~/saywhat-recordings` on your server (change it with `--folder`), next to a `.json` file

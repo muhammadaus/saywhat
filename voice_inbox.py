@@ -51,6 +51,8 @@ class InboxRuntime(Runtime):
     """These are notes and messages, not Hermes prompts: a practice session left open in Hermes must
     not turn off the user's vocabulary here."""
 
+    source = "phone"
+
     def practice_target(self) -> str | None:
         return None
 
@@ -147,6 +149,7 @@ class VoiceInbox:
                     if 0 < len(answer) <= MAX_TERM_CHARS and answer != OTHER:
                         picked[normalize(sp["heard"])] = answer
                         learn_word(self._rt, sp, answer)
+                self._rt.words.confirm(item["utterance"]["id"], picked)
                 self._finish(item, confirmed_text(item["utterance"], picked),
                              {sp["heard"]: picked[normalize(sp["heard"])] for sp in asked
                               if normalize(sp["heard"]) in picked})
@@ -162,7 +165,8 @@ class VoiceInbox:
         self._write(item["path"].with_suffix(".json"), json.dumps(
             {"text": text, "heard": utt["raw_text"], "answers": answers,
              "unclear": [{"heard": sp["heard"], "confidence": sp["p"], "start": sp["s"], "end": sp["e"]}
-                         for sp in utt["spans"]]}, ensure_ascii=False, indent=2).encode())
+                         for sp in sorted(utt["spans"] + (utt.get("settled") or []), key=lambda sp: sp["i"])]},
+            ensure_ascii=False, indent=2).encode())
 
     @staticmethod
     def _write(path: Path, data: bytes) -> None:
