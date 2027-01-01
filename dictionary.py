@@ -33,17 +33,23 @@ def seed_lexicon() -> tuple[tuple[str, tuple[str, ...]], ...]:
     return tuple(entries)
 
 
-def recognizer_hint(personal: list[str]) -> str | None:
-    """The vocabulary sentence that biases recognition toward the user's own terms (strongest first
-    in, last out: Whisper weighs the end most). It is written as a sentence because a bare word list
-    makes Whisper imitate a list: lower-case text, dropped articles."""
+def hint_terms(personal: list[str]) -> list[str]:
+    """The terms that fit in the hint, in the order they appear there."""
     room, picked = HINT_CHARS, []
     for term in personal[:HINT_TERMS]:
         room -= len(term) + 2
         if room < 0:
             break
         picked.append(term)
-    return f"Vocabulary: {', '.join(reversed(picked))}." if picked else None
+    return picked[::-1]
+
+
+def recognizer_hint(personal: list[str]) -> str | None:
+    """The vocabulary sentence that biases recognition toward the user's own terms (strongest first
+    in, last out: Whisper weighs the end most). It is written as a sentence because a bare word list
+    makes Whisper imitate a list: lower-case text, dropped articles."""
+    terms = hint_terms(personal)
+    return f"Vocabulary: {', '.join(terms)}." if terms else None
 
 
 class PersonalDictionary:

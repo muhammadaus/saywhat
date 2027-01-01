@@ -61,7 +61,8 @@ saywhat, so it asks less over time, here and in Hermes.
 If most of a recording was unclear, or nothing was heard, a single list says so. Tap **Cancel**: nothing is copied.
 
 **It asks more often here than in Hermes.** In Hermes, your agent's model reads the whole message first and settles words
-whose meaning is obvious. No model reads the text here, so saywhat goes by sound and your dictionary alone.
+whose meaning is obvious. Here only a small English model on your server checks whether each doubtful word fits its
+sentence. It clears most everyday words, but it doesn't know technical terms well, so those are still asked about.
 
 ## Where your voice is kept
 

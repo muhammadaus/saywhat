@@ -39,8 +39,11 @@ recording went from three uncertain words to zero questions over a few turns.
 | **Ask** (unfamiliar) | Nothing similar is known and the recognizer was below `ask_unfamiliar_below` | `"zorblax"` → *as heard · I'll say it again · Other*. Say it again by voice, or spell it (`z-o-r-b-l-a-x`, "zulu oscar …", or dictated letters). A word you confirm is added to your dictionary and not asked again. |
 
 **The whole message decides whether you are asked.** Speech recognition rates each word by sound alone, so a
-word can be doubtful even though the sentence makes it obvious. With `ask_back: context` (the default), your
-agent's model first reads the full message and the conversation. If only one reading makes sense, it carries on
+word can be doubtful even though the sentence makes it obvious. With `ask_back: context` (the default), a small
+language model on your machine first checks each doubtful word against the words on both sides. An everyday word that
+fits is not asked about, in Hermes or on your iPhone. It only ever keeps what was heard, and it leaves alone phrases
+and mishearings you taught. Nothing is settled this way when much of the message is unclear. In Hermes, your
+agent's model then reads the full message and the conversation for the words that are left. If only one reading makes sense, it carries on
 and says in one short line how it read the word, so you can object. It asks when two readings make sense and lead
 to different actions, and when the word decides what gets deleted, sent, paid for, published or deployed. Terms in
 your dictionary are marked for it, so "open the full request and read the review comments" can be read as "pull
@@ -260,7 +263,7 @@ audio over Tailscale, asks about unclear words in a small list, and copies the t
 | `auto_correct_after` | `3` | confirmations before a mishearing is fixed silently |
 | `auto_correct_confidence` | `0.9` | calibrated confidence needed to fix a strongly supported mishearing without asking; `1` turns it off |
 | `ask_unfamiliar_below` | `0.45` | ask you to repeat or spell a word nothing similar is known for, below this confidence; `0` turns it off |
-| `ask_back` | `context` | `context`: ask only when the whole message leaves the meaning unclear; `always`: ask about every uncertain word |
+| `ask_back` | `context` | `context`: ask only when the sentence and the whole message leave the meaning unclear; `always`: ask about every uncertain word |
 | `max_candidates` | `4` | choices per uncertain word |
 | `match_window_seconds` | `300` | how long a recording stays matched to your next message |
 | `coach_prompts` | `all` | review sent prompts for later coaching: `all` (typed and dictated), `voice` (dictated only), `off` |
@@ -277,6 +280,10 @@ audio over Tailscale, asks about unclear words in a small list, and copies the t
 - **`hermes saywhat listen` keeps recordings.** It is off unless you run it. It listens only on the machine's
   Tailscale address or localhost, and saves each recording and its text in `~/saywhat-recordings` until you
   delete them.
+- **The sentence check is local too.** It reads the transcript, never the audio, with
+  [DistilBERT](https://huggingface.co/Xenova/distilbert-base-uncased) (English, 68 MB), downloaded from Hugging Face in
+  the background the first time a word is doubtful. Until it is there, saywhat asks more often. It is skipped when
+  `language` is set to something other than English, and with `ask_back: always`.
 - **Prompt coaching asks your LLM only when you ask for coaching.** The nuance read sends your last
   prompt and its local review to the model Hermes already uses; nothing is sent after ordinary prompts.
 - **Dictated turns carry extra context to your LLM.** For an uncertain dictation, the confidence

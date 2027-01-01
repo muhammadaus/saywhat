@@ -57,6 +57,15 @@ def _fixes_line(utt: dict) -> list[str]:
     return lines
 
 
+def _settled_line(utt: dict) -> list[str]:
+    """Words the sentence model cleared. The agent should not ask about them, but it knows what acting on one would do."""
+    if not utt.get("settled"):
+        return []
+    return ["Heard faintly, but fitting the sentence: " + ", ".join(f'"{w}"' for w in dict.fromkeys(utt["settled"]))
+            + ". Do not ask about or mention these, unless the word decides what gets deleted, overwritten, sent, "
+              "paid for, published or deployed."]
+
+
 def _offer_setup(rt: Runtime, out: dict | None) -> dict | None:
     """Suggest once, on the first dictated message, that the user makes their own dictionary."""
     if rt.store.get("setup_offered", None) or not rt.dictionary.needs_setup():
@@ -90,7 +99,8 @@ CONTEXT_CHECK = (
     "\"in the user's dictionary\" is one they really use, so prefer it when it fits the meaning, but not when the "
     "words as heard fit just as well.\n"
     "- It is still unclear when two candidates both make sense and would lead to different actions, or when you would "
-    "be guessing at a word that matters. It is also unclear, however likely one candidate looks, when the word decides "
+    "be guessing at a word that matters. A low recognizer score is never by itself a reason to ask about an everyday "
+    "word that fits. It is also unclear, however likely one candidate looks, when the word decides "
     "what gets deleted, overwritten, sent, paid for, published or deployed, unless the conversation already "
     "names that exact target.\n"
     "If every word is settled, do not call `clarify`. Carry on with the message, and start your reply with one short "
@@ -101,10 +111,6 @@ CONTEXT_CHECK = (
     "If any word is still unclear, ask before acting on the message. ")
 
 
-def _asks_by_context(rt: Runtime) -> bool:
-    return str(rt.setting("ask_back")).strip().lower() != "always"
-
-
 def _in_dictionary(rt: Runtime, text: str) -> bool:
     """A term the user added or confirmed themselves. One the model suggested is not evidence yet."""
     key = norm(text)
@@ -113,16 +119,16 @@ def _in_dictionary(rt: Runtime, text: str) -> bool:
 
 
 def _clarify_context(rt: Runtime, utt: dict) -> str:
-    by_context = _asks_by_context(rt)
+    by_context = rt.asks_by_context()
     ambiguous = [sp for sp in utt["spans"] if sp["kind"] == "ambiguous"]
     unfamiliar = [sp for sp in utt["spans"] if sp["kind"] == "unfamiliar"]
     lines = ["[saywhat] The user's message was dictated by voice and speech recognition was unsure "
              "of some words." + ("" if by_context else " Confirm before acting on it."), f'Heard: "{utt["text"]}"']
-    lines += _fixes_line(utt)
+    lines += _fixes_line(utt) + _settled_line(utt)
     lines.append("Uncertain words (recognizer confidence, then candidates best first):")
     for n, sp in enumerate(utt["spans"], 1):
         if sp["kind"] == "unfamiliar":
-            lines.append(f'  {n}. "{sp["heard"]}" ({round(sp["p"] * 100)}%): nothing similar is known'
+            lines.append(f'  {n}. "{sp["heard"]}" ({round(sp["p"] * 100)}%): no other candidate'
                          + ("" if by_context else "; ask the user"))
         else:
             cands = " | ".join(
@@ -274,8 +280,9 @@ def make_pre_llm_call(rt: Runtime):
         rt.coach(user_message, utterance=utt)  # reviewed for later coaching; the turn is untouched
         if not utt["spans"]:
             rt.mark(utt, resolved=True)
-            if utt["auto"]:
-                return _offer_setup(rt, {"context": "\n".join(["[saywhat] Dictated by voice."] + _fixes_line(utt))})
+            notes = _fixes_line(utt) + _settled_line(utt)
+            if notes:
+                return _offer_setup(rt, {"context": "\n".join(["[saywhat] Dictated by voice."] + notes)})
             return _offer_setup(rt, None)
         return _offer_setup(rt, {"context": _clarify_context(rt, utt)})
     return pre_llm_call

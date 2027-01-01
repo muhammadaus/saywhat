@@ -28,6 +28,12 @@ GARBLED_MIN = 3
 OWN_WORD_MIN = 0.1       # a word from the user's own terms heard at least this clearly is not questioned
 PHRASE_NEAR_MISS = 0.8   # "full request" this close to the user's "pull request" is questioned
 PHRASE_SCORE = 0.98      # offered above the words as heard, however sure the recognizer was
+# Log-probability per word from context.SentenceModel: how well the words as heard must fit their sentence.
+FITS = -8.0              # nothing else was offered: an everyday word in a sensible place
+FITS_OVER_TERM = -5.0    # a technical term sounds alike; the model hardly knows those, so be surer
+FITS_OVER_OWN = -3.0     # ... and the term is in the user's own dictionary
+FITS_BETTER = 2.0        # lead over another everyday word
+UNRELIABLE_SHARE = 0.45  # with more of the message than this unclear, the sentence is no evidence
 _FUNCTION_WORDS = frozenset(
     "a an the to of in on at for with and or but is are was were be it this that then than "
     "i you we they he she my your our their me us them do does did can could will would "
@@ -49,12 +55,35 @@ def words_from_segments(segments) -> list[dict]:
     return out
 
 
+def drop_recited_hint(words: list[dict], terms) -> list[dict]:
+    """Remove the user's dictionary from the end of a transcript. In noise or silence Whisper sometimes
+    goes on to recite its hint: "... by Monday. token, array, EKS, nonce,". ``terms`` are in hint order.
+    Only three or more in exactly that order are taken for a recital."""
+    keys = [[norm(w) for w in t.split()] for t in terms]
+    heard = [norm(w["w"]) for w in words]
+    for start in range(len(heard)):
+        for first in range(len(keys)):
+            at, n = start, first
+            while n < len(keys) and heard[at:at + len(keys[n])] == keys[n]:
+                at, n = at + len(keys[n]), n + 1
+            # the last term may be cut off
+            cut = n < len(keys) and 0 < len(heard) - at < len(keys[n]) and heard[at:] == keys[n][:len(heard) - at]
+            if n - first >= 3 and (at == len(heard) or cut):
+                return words[:start]
+    return words
+
+
 def _join(words: list[dict]) -> str:
     return " ".join(w["w"] for w in words)
 
 
 def _strip_punct(text: str) -> str:
     return text.strip().strip(",.!?;:\"'")
+
+
+def _core(heard: str) -> str:
+    """The key of a phrase without its plain grammar: "to Cloudflare" -> "cloudflare"."""
+    return "".join(key for key in map(norm, heard.split()) if key not in _FUNCTION_WORDS)
 
 
 def _match_terms(heard: str, vocabulary) -> list[tuple[str, float]]:
@@ -166,11 +195,12 @@ def _span(words, i, j, vocabulary, corrections, alt_text, max_candidates, thresh
     heard = _strip_punct(_join(words[i:j]))
     p = min(w["p"] for w in words[i:j])
     cands: dict[str, dict] = {}
+    core = _core(heard)
 
     def offer(text, score, why, source):
         text = _strip_punct(text)
         key = norm(text)
-        if not key:
+        if not key or key == core:  # "to Cloudflare" is already Cloudflare
             return
         if key in cands:  # two independent signals agree: corroborate
             prev = cands[key]
@@ -277,7 +307,7 @@ def correction_prior(span: dict, threshold: float) -> float:
 def _unfamiliar(span: dict, below: float, personal: frozenset) -> bool:
     """A word recognition could not match to anything, and too unsure of to act on as heard."""
     key = norm(span["heard"])
-    if not key or key in personal or span["p"] >= below:
+    if not key or key in personal or _core(span["heard"]) in personal or span["p"] >= below:
         return False
     if all(norm(t) in _FUNCTION_WORDS or norm(t) in _FILLERS for t in span["heard"].split()):
         return False
@@ -321,6 +351,7 @@ def analyze(words: list[dict], *, vocabulary, corrections: dict, auto: dict[str,
     rejected = rejected or {}
     fixed, applied = _apply_auto(words, auto, rejected)
     personal_keys = frozenset(norm(t) for t in (*personal, *known))
+    term_keys = personal_keys | {norm(t) for t, _ in vocabulary}  # hearing a known term exactly is not unfamiliar
     spans = []
     own_words = _own_words((*personal, *known))
     phrases = _phrase_near_misses(fixed, personal, rejected)
@@ -347,7 +378,7 @@ def analyze(words: list[dict], *, vocabulary, corrections: dict, auto: dict[str,
     # nothing to choose between and the word is not unclear enough to be worth a question.
     spans = [sp for sp in spans
              if sp["candidates"][0]["why"] != "as heard (in your dictionary)"
-             and (sp["kind"] == "ambiguous" or _unfamiliar(sp, unfamiliar_below, personal_keys))]
+             and (sp["kind"] == "ambiguous" or _unfamiliar(sp, unfamiliar_below, term_keys))]
     for sp in spans:
         if sp["kind"] == "ambiguous":
             sp["confidence"] = correction_prior(sp, threshold)
@@ -384,6 +415,48 @@ def analyze(words: list[dict], *, vocabulary, corrections: dict, auto: dict[str,
         "readings": _readings(fixed, spans) if any(sp["kind"] == "ambiguous" for sp in spans) else [],
         "resolved": False,
     }
+
+
+def settle_by_context(utterance: dict, model, own=()) -> None:
+    """Drop the questions the rest of the sentence already answers: the words as heard fit it, and better
+    than anything else offered. It only ever keeps what was heard, never rewrites it, and leaves alone
+    the user's taught mishearings and phrases. ``own`` are the user's dictionary terms."""
+    words, spans = utterance["fixed"], utterance["spans"]
+    doubtful = {k for sp in spans for k in range(sp["i"], sp["j"]) if sp["kind"] == "unfamiliar" or len(spans) > 1}
+    if utterance["garbled"] or not spans or len(doubtful) > max(1, UNRELIABLE_SHARE * len(words)):
+        return
+    own = {norm(t) for t in own}
+
+    def settled(sp) -> bool:
+        left, right = [w["w"] for w in words[:sp["i"]]], [w["w"] for w in words[sp["j"]:]]
+        if len(left) + len(right) < 2:
+            return False  # no sentence to speak of
+        last = words[sp["j"] - 1]["w"]
+        right = [last[len(_strip_punct(last)):], *right] if _strip_punct(last) != last else right
+        if not right or right[-1][-1:] not in (".", "?", "!"):
+            right = [*right, "."]  # the model expects whole sentences
+        others = [c for c in sp["candidates"] if "heard" not in c["sources"]]
+        if any({"learned", "phrase"} & set(c["sources"]) for c in others):
+            return False
+        fit = model.fit(left, sp["heard"], right)
+        if fit is None or fit < FITS:
+            return False
+        for c in others:
+            mine = norm(c["text"]) in own
+            if model.ordinary(c["text"]) and not mine:
+                other = model.fit(left, c["text"], right)
+                if other is None or fit < other + FITS_BETTER:
+                    return False
+            elif fit < (FITS_OVER_OWN if mine and norm(sp["heard"]) not in _FUNCTION_WORDS else FITS_OVER_TERM):
+                return False
+        return True
+
+    obvious = [sp for sp in spans if settled(sp)]
+    if obvious:
+        utterance["spans"] = [sp for sp in spans if sp not in obvious]
+        utterance["settled"] = [sp["heard"] for sp in obvious]
+        utterance["readings"] = (_readings(words, utterance["spans"])
+                                 if any(sp["kind"] == "ambiguous" for sp in utterance["spans"]) else [])
 
 
 def _fixed_words(utterance: dict) -> list[dict]:

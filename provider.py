@@ -11,8 +11,8 @@ from typing import Any, Optional
 from agent.transcription_provider import TranscriptionProvider
 
 from .align import normalize
-from .confidence import analyze, hotword_terms, words_from_segments
-from .dictionary import HINT_TERMS, recognizer_hint
+from .confidence import analyze, drop_recited_hint, hotword_terms, settle_by_context, words_from_segments
+from .dictionary import HINT_TERMS, hint_terms, recognizer_hint
 from .runtime import Runtime
 
 NAME = "saywhat"
@@ -75,6 +75,7 @@ def transcribe_utterance(runtime: Runtime, recognizer: Recognizer, file_path: st
         prompt = prompt.replace(hint, "").strip() or None
     words = recognizer.words(file_path, model=model, device=device, language=language,
                              prompt=None if practising else prompt, hotwords=hint)
+    words = drop_recited_hint(words, hint_terms(personal))
     d = runtime.dictionary
 
     infer = runtime.setting("auto_correct_confidence")
@@ -99,6 +100,8 @@ def transcribe_utterance(runtime: Runtime, recognizer: Recognizer, file_path: st
         alt_text = " ".join(w["w"] for w in alt_words)
         if normalize(alt_text) != normalize(utterance["raw_text"]):
             utterance = build(alt_text)
+    if not practising and runtime.asks_by_context() and (language or "en").lower().startswith("en"):
+        settle_by_context(utterance, runtime.sentences, own=d.terms())
     if not practising:
         d.touch(utterance["text"])
         if any(a.get("inferred") for a in utterance["auto"]):

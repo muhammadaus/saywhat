@@ -10,6 +10,7 @@ from typing import Any, Callable
 from .align import normalize
 from .calibration import Calibrator
 from .coaching import PromptLog, review_prompt
+from .context import SentenceModel
 from .dictionary import PersonalDictionary
 from .pronunciation import PronunciationAnalyzer
 
@@ -54,6 +55,7 @@ class Runtime:
         # across the user's profiles when a shared coaching store is supplied.
         self.prompts = PromptLog(coaching_store or store)
         self.pronunciation = PronunciationAnalyzer()  # loads nothing until a recording is analyzed
+        self.sentences = SentenceModel()  # also loads on first use
         self._daily_queue = daily_queue
         self._recent: deque[dict] = deque(maxlen=8)
         self._lock = threading.Lock()
@@ -65,6 +67,9 @@ class Runtime:
             return type(default)(value) if value is not None else default
         except (TypeError, ValueError):
             return default
+
+    def asks_by_context(self) -> bool:
+        return str(self.setting("ask_back")).strip().lower() != "always"
 
     # -- utterances ----------------------------------------------------------
     def remember(self, utterance: dict) -> None:
