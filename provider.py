@@ -5,11 +5,13 @@ from __future__ import annotations
 import importlib.util
 import logging
 import os
+import sys
 import threading
 from typing import Any, Optional
 
 from agent.transcription_provider import TranscriptionProvider
 
+from . import recap
 from .align import normalize
 from .confidence import analyze, drop_recited_hint, hotword_terms, settle_by_context, words_from_segments
 from .dictionary import HINT_TERMS, hint_terms, recognizer_hint
@@ -28,6 +30,10 @@ def is_faster_whisper_model(name: Optional[str]) -> bool:
         return True
     from faster_whisper import available_models
     return name in available_models()
+
+
+class Words(list):
+    language = ""  # what Whisper took the recording for
 
 
 class Recognizer:
@@ -49,11 +55,13 @@ class Recognizer:
     def words(self, file_path: str, *, model: str, device: str, language: Optional[str],
               prompt: Optional[str], hotwords: Optional[str]) -> list[dict]:
         whisper = self._model(model, device)
-        segments, _info = whisper.transcribe(
+        segments, info = whisper.transcribe(
             file_path, language=language or None, initial_prompt=prompt or None,
             hotwords=hotwords or None, word_timestamps=True, beam_size=5,
             condition_on_previous_text=False)
-        return words_from_segments(list(segments))
+        words = Words(words_from_segments(list(segments)))
+        words.language = info.language
+        return words
 
 
 def transcribe_utterance(runtime: Runtime, recognizer: Recognizer, file_path: str, *,
@@ -75,6 +83,7 @@ def transcribe_utterance(runtime: Runtime, recognizer: Recognizer, file_path: st
         prompt = prompt.replace(hint, "").strip() or None
     words = recognizer.words(file_path, model=model, device=device, language=language,
                              prompt=None if practising else prompt, hotwords=hint)
+    spoken = language or getattr(words, "language", "") or ""
     words = drop_recited_hint(words, hint_terms(personal))
     d = runtime.dictionary
 
@@ -110,22 +119,31 @@ def transcribe_utterance(runtime: Runtime, recognizer: Recognizer, file_path: st
             runtime.words.log(utterance, runtime.source)
         except Exception:  # a review must never cost the user their dictation
             logging.getLogger(__name__).warning("saywhat could not keep the doubtful words for review", exc_info=True)
-    _pronunciation(runtime, utterance, file_path, words, target or runtime.practice_target())
+    _pronunciation(runtime, utterance, file_path, words, target or runtime.practice_target(), spoken)
     runtime.remember(utterance)
     return utterance
 
 
 def _pronunciation(runtime: Runtime, utterance: dict, file_path: str, words: list[dict],
-                   target: Optional[str]) -> None:
+                   target: Optional[str], spoken: str = "") -> None:
     mode = runtime.pronunciation_mode()
+    store = runtime.coaching_store
+    queue = runtime.daily_queue() if mode == "daily" else None
+    dictated = not target and bool((utterance.get("raw_text") or "").strip()) and not utterance.get("garbled")
+    if dictated:
+        try:
+            recap.note_status(store, mode=mode, queue=str(queue.path) if queue else "", python=sys.executable,
+                              accent=runtime.setting("reference_accent"),
+                              other_language="" if recap.english(spoken) else spoken)
+        except Exception:
+            logging.getLogger(__name__).debug("saywhat could not note the recap's settings", exc_info=True)
     if mode == "off":
         return
     kw = {"language": runtime.setting("language"), "accent": runtime.setting("reference_accent")}
     if mode == "daily":
-        if not target and not utterance.get("garbled") and (utterance.get("raw_text") or utterance.get("text")):
-            queue = runtime.daily_queue()
+        if dictated and recap.english(spoken):
             try:
-                if not queue or not queue.save(file_path, utterance, words, **kw):
+                if not queue or not queue.save(file_path, utterance, **kw):
                     logging.getLogger(__name__).debug("SayWhat daily inbox did not accept a recording")
             except Exception:
                 # Dictation should continue if the queue is unavailable. Avoid logging private input.
@@ -138,6 +156,11 @@ def _pronunciation(runtime: Runtime, utterance: dict, file_path: str, words: lis
         utterance["pronunciation"] = {"text": utterance["text"], "pending": True}
         analyzer.analyze_later(file_path, utterance["text"], words,
                                lambda result: runtime.record_pronunciation(utterance, result), **kw)
+        if dictated and recap.english(spoken):
+            try:
+                runtime.collect_for_recap(file_path, recap.describe(utterance, **kw))
+            except Exception:  # a recap must never cost the user their dictation
+                logging.getLogger(__name__).warning("saywhat could not add a recording to the recap", exc_info=True)
 
 
 class SaywhatTranscriptionProvider(TranscriptionProvider):

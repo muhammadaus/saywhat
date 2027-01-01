@@ -62,6 +62,15 @@ class SentenceModel:
         loaded = self._load()
         return bool(loaded) and all(len(loaded[0].encode(w, add_special_tokens=False).ids) == 1 for w in text.split())
 
+    def voucher(self):
+        """``ordinary`` if the model is already on this machine, else None. Never downloads it."""
+        if self._loaded is None:
+            try:
+                self._loaded = self._open(local=True)
+            except Exception:
+                return None
+        return self.ordinary if self._loaded else None
+
     def fit(self, left: list[str], text: str, right: list[str]) -> float | None:
         """Log-probability per word of ``text`` between ``left`` and ``right``; higher fits better."""
         loaded = self._load()

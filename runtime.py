@@ -40,7 +40,7 @@ DEFAULTS: dict[str, Any] = {
     "max_candidates": 4,
     "match_window_seconds": 300,
     "coach_prompts": "all",
-    "pronunciation_analysis": "practice",
+    "pronunciation_analysis": "all",
     "daily_queue_path": "",
     "reference_accent": "en-us",
 }
@@ -56,8 +56,9 @@ class Runtime:
         self.calibrator = Calibrator(store)
         # Recognition learning is profile-local; prompting habits are intentionally shared
         # across the user's profiles when a shared coaching store is supplied.
-        self.prompts = PromptLog(coaching_store or store)
-        self.words = WordReview(coaching_store or store)
+        self.coaching_store = coaching_store or store
+        self.prompts = PromptLog(self.coaching_store)
+        self.words = WordReview(self.coaching_store)
         self.pronunciation = PronunciationAnalyzer()  # loads nothing until a recording is analyzed
         self.sentences = SentenceModel()  # also loads on first use
         self._daily_queue = daily_queue
@@ -127,7 +128,7 @@ class Runtime:
     # -- pronunciation -----------------------------------------------------------
     def pronunciation_mode(self) -> str:
         mode = str(self.setting("pronunciation_analysis")).lower()
-        return mode if mode in ("practice", "all", "daily", "off") else "practice"
+        return mode if mode in ("practice", "all", "daily", "off") else "all"
 
     def daily_queue(self):
         if self._daily_queue is not None:
@@ -140,10 +141,27 @@ class Runtime:
         return None
 
     def record_pronunciation(self, utterance: dict, result: dict) -> None:
-        """Attach a finished background analysis to its utterance and add it to the speaking profile."""
-        from .practice import tally_sounds
+        """Attach a finished background analysis to its utterance, for "how did that sound?". Findings about one
+        recording are too unreliable to count as habits; those come from the recap."""
         self.mark(utterance, pronunciation=result)
-        tally_sounds(self.store, result)
+
+    def collect_for_recap(self, path: str, note: dict) -> None:
+        """Add a dictation to the pronunciation recap in the background, so the turn never waits. The audio is
+        read now, because the file may be gone once transcription returns."""
+        from . import recap
+        try:
+            problem = recap.missing()
+            if problem:
+                recap.note_status(self.coaching_store, problem=problem)
+                return
+            from .prosody import load_audio
+            samples = load_audio(path)
+        except Exception as exc:
+            recap.note_status(self.coaching_store, problem=f"A recording could not be read ({type(exc).__name__}).")
+            return
+        threading.Thread(target=recap.collect, args=(self.coaching_store, self.pronunciation, samples, note,
+                                                     self.sentences.voucher()),
+                         name="saywhat-recap", daemon=True).start()
 
     # -- practice ------------------------------------------------------------
     def practice_target(self) -> str | None:

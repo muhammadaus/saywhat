@@ -48,25 +48,27 @@ class PronunciationAnalyzer:
             tr = prosody.track(samples)
         except Exception as exc:
             out["errors"].append(f"pitch: {exc}")
-        expected = []
+        references: list[list[dict]] = []
         if st["installed"]["espeak"]:
             try:
-                expected = phonemes.expected_phones(text, phonemes.espeak_voice(language, accent))
+                references = [phonemes.expected_phones(text, v) for v in phonemes.espeak_voices(language, accent)]
             except Exception as exc:
                 out["errors"].append(f"espeak: {exc}")
+        expected = references[0] if references else []
         if st["phonemes"] and expected and len(samples) <= MAX_SECONDS * prosody.SR:
             try:
                 heard = self._recognize(samples, phonemes.allosaurus_lang(language))
-                result = phonemes.compare(expected, heard)
+                result = phonemes.compare_any(references, heard)
                 out["phoneme_accuracy"] = result["accuracy"]
                 out["words"] = [{k: v for k, v in r.items() if k != "vowels"} for r in result["words"]]
                 if tr is not None:
                     stress = []
-                    for exp, rec in zip(expected, result["words"]):
-                        verdict = prosody.word_stress(tr, {**rec, "stress": exp["stress"],
-                                                           "syllables": exp["syllables"]})
-                        if verdict:
-                            stress.append(verdict)
+                    for exps, rec in zip(zip(*references), result["words"]):
+                        verdicts = [prosody.word_stress(tr, {**rec, "stress": exp["stress"],
+                                                             "syllables": exp["syllables"]}) for exp in exps]
+                        verdicts = [v for v in verdicts if v]
+                        if verdicts:  # stressed as in any accepted accent is stressed right
+                            stress.append(next((v for v in verdicts if v["ok"]), verdicts[0]))
                     out["stress"] = stress
             except Exception as exc:
                 out["errors"].append(f"allosaurus: {exc}")
@@ -82,12 +84,20 @@ class PronunciationAnalyzer:
             out.pop("errors")
         return _clean(out)
 
+    def posteriors(self, samples):
+        """What Allosaurus heard in English speech, moment by moment (``phonemes.Posteriors``)."""
+        return self._with_wav(samples, lambda path: self.phones.posteriors(path, "eng"))
+
     def _recognize(self, samples, lang: str) -> list[dict]:
+        return self._with_wav(samples, lambda path: self.phones.recognize(path, lang))
+
+    @staticmethod
+    def _with_wav(samples, use):
         fd, path = tempfile.mkstemp(suffix=".wav", prefix="saywhat-")
         os.close(fd)
         try:
             prosody.write_wav(samples, path)
-            return self.phones.recognize(path, lang)
+            return use(path)
         finally:
             try:
                 os.unlink(path)
