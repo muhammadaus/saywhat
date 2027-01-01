@@ -112,8 +112,8 @@ def test_espeak_gives_phones_and_spells_acronyms():
 
 
 def test_espeak_voice_follows_language():
-    assert phonemes.espeak_voice("", "en-gb") == "en-gb"
-    assert phonemes.espeak_voice("fr", "en-us") == "fr"
+    assert phonemes.espeak_voices("", "en-gb") == ["en-gb", "en-us"]
+    assert phonemes.espeak_voices("fr", "en-us") == ["fr"]
     assert phonemes.allosaurus_lang("en") == "eng" and phonemes.allosaurus_lang("fr") == "ipa"
 
 
@@ -289,18 +289,18 @@ def test_practice_recordings_are_analyzed_against_the_target(store, monkeypatch)
 
 
 def test_dictation_is_analyzed_in_the_background_only_when_enabled(store, monkeypatch):
-    provider, rt, Rec = pipeline(store, monkeypatch)
+    provider, rt, Rec = pipeline(store, monkeypatch, pronunciation_analysis="practice")
     u = provider.transcribe_utterance(rt, Rec("deploy it now"), "a.wav")
-    assert "pronunciation" not in u and not rt.pronunciation.later  # default: practice only
+    assert "pronunciation" not in u and not rt.pronunciation.later
 
-    provider, rt, Rec = pipeline(store, monkeypatch, pronunciation_analysis="all")
+    provider, rt, Rec = pipeline(store, monkeypatch)  # default: everyday dictation too
     u = provider.transcribe_utterance(rt, Rec("deploy it now"), "a.wav")
     assert u["pronunciation"]["pending"]
     text, done = rt.pronunciation.later[0]
     assert text == "deploy it now"
     done({"text": text, "words": [{"word": "deploy", "issues": [{"expected": "d", "heard": "t", "confidence": "high"}]}]})
     assert rt.last_utterance()["pronunciation"]["words"][0]["word"] == "deploy"
-    assert sound_profile(store)["trouble_sounds"][0]["in_words"] == ["deploy"]
+    assert sound_profile(store)["trouble_sounds"] == []  # one recording proves no habit; the recap judges those
 
 
 def test_off_skips_analysis_even_in_practice(store, monkeypatch):

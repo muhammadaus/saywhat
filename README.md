@@ -116,79 +116,70 @@ differently with a mouth-position tip, a syllable stressed in the wrong place ("
 the pace. Ask *"how did that sound?"* after a recording for the same review
 (`saywhat_practice` action `review`). Practice and review replies show the full recognized transcript
 first, separately from any practice sentence and tips. This is what speech recognition heard, not a
-verified or corrected quote. Set `pronunciation_analysis` to `all` to analyze everyday
-dictation too, in the background against what was transcribed, so recurring sound habits build up
-in your speaking profile without slowing the conversation.
+verified or corrected quote.
 
-### Daily feedback, then optional practice
+### Pronunciation recap
 
-Daily reporting is optional and summarizes prompt reviews recorded in the last 24 hours (up to
-the retained history limit). The coaching history is shared by default across the user's profiles;
-the daily summary gives one suggestion about intent, scope, or other context that affects the
-result when supported by a recent review. It does not show prompt text. A prompt-quality-only
-report does not require saving or scoring audio. To also include pronunciation on a **single-user
-profile**, opt in to `pronunciation_analysis: daily` and set
-`daily_queue_path` to an absolute path in a private local directory. SayWhat's transcription
-provider saves successfully transcribed, non-practice clips (up to 4 MiB each, 30 pending) to
-that inbox. The daily worker compares audio for individually confirmed words against the reference
-pronunciation, never the unconfirmed transcript. It reports only actionable sound differences;
-unconfirmed clips are not scored, and pending clips expire after 24 hours. It gives no live
-pronunciation feedback in this mode. This doesn't change how Hermes
-responds to normal dictated requests or enable a Telegram gateway on its own. Use short voice
-notes (up to 60 seconds for phone analysis). Enable only on a profile where everyone using it
-has agreed to recording retention; never share a queue across profiles or users.
+`/saywhat recap` looks at your everyday dictation instead of one practice sentence. It needs Allosaurus and
+eSpeak NG (above) and no answers from you: every dictation is checked in the background.
 
-Run the prompt-quality report and keep dated text files for later reading:
+```
+Your pronunciation (last 7 days)
+From 212 clearly heard words in 31 recordings. American and British pronunciations both count as right.
+- 'v' as in very often came out closer to 'w' as in wet, for example in every, seven, review.
+    To try: touch the top teeth to the lower lip and buzz.
+    Those words were still understood, so this may simply be your accent.
+Misheard words you corrected:
+- "read" -> "red": you said it as you meant it; the dictation got it wrong.
+- "cubectal" -> "kubectl": a name or technical term, so your pronunciation is not judged.
+```
+
+- **American and British English both count as right**, word by word. `reference_accent` can add one more.
+- **One word is never called a mistake.** On recordings of real non-native speakers with human ratings
+  (speechocean762), Allosaurus's finding about a single word was right about one time in six. So a sound is named only
+  when it fits worse than usual across at least four different words. In 63 speakers not used to set the limits, raters
+  had marked the same sound in about 3 of 4 cases.
+- **Misheard words** you corrected are compared with what you meant. When the recording clearly fits it, the
+  recap says the dictation was wrong. Otherwise it says it can't tell, or names a sound from the list above.
+- **When it has nothing to say, it says why**: a setting, a missing engine, an error from Allosaurus, or too little
+  speech so far (it takes about 40 clearly heard words). English only.
+
+`/saywhat recap clear` deletes what it collected.
+
+### Daily report
+
+`daily.py` prints the recap, the words misread in the last 24 hours, and one suggestion about your prompts when a recent
+review supports it. It contains single words, never sentences or prompt text. Run it by hand or on a schedule:
 
 ```bash
 python /absolute/path/to/saywhat/daily.py --report-dir /private/path/reports
 ```
 
-On a worker that can read the inbox and run Allosaurus and eSpeak, pass the queue path to add
-pronunciation to the same report:
+With `pronunciation_analysis: all` (the default) the checking has already happened and no audio is kept. To keep that
+work out of the Hermes process, set `pronunciation_analysis: daily` and `daily_queue_path` to an absolute path in a
+private local directory. Recordings (up to 4 MiB each, the newest 100) then wait there until the report runs, which
+checks and deletes them; any left over expire after 48 hours. Run the report with a Python that has Allosaurus,
+normally the one Hermes runs on. It finds the inbox by itself. Use this only where everyone using the profile has
+agreed to recordings being kept, and never share the inbox across profiles, users or machines. `--latest` shows the
+recap without checking new recordings.
 
-```bash
-python /absolute/path/to/saywhat/daily.py /private/path/queue.sqlite3 --report-dir /private/path/reports
-```
+`/saywhat coach daily` shows setup choices without making any changes. When helping set this up, the agent should ask
+whether to keep the report local or send a copy to Telegram or Discord, and confirm the profile, schedule (time and
+time zone) and exact private destination. Don't infer a chat or channel from where the user happened to ask.
 
-Run the command by hand or on a daily schedule. Batching and scheduled delivery are both opt-in.
-`/saywhat coach daily` shows setup choices without making any changes. When helping set this up,
-the agent should ask whether to leave batching off, keep the report local, or send a copy to
-Telegram or Discord, and whether to include pronunciation. Before enabling recording retention or registering a job, confirm the profile,
-schedule (time and time zone), and exact private destination, if any. Don't infer a chat or channel
-from where the user happened to ask: the report may contain confirmed individual words.
+For Hermes cron, use a `--no-agent` script that runs the command above. After confirmation, choose `--deliver local`,
+`--deliver telegram:CHAT_ID`, or `--deliver discord:CHANNEL_ID`. Telegram and Discord require an enabled adapter for
+the chosen profile.
 
-For Hermes cron, use a `--no-agent` script that runs the command above. After confirmation,
-choose `--deliver local`, `--deliver telegram:CHAT_ID`, or `--deliver discord:CHANNEL_ID`.
-Telegram and Discord require an enabled adapter for the chosen profile. They send the same report
-that the worker prints and optionally saves. Tell the user the prompt-quality summary is from the
-shared coaching history. The daily report does not include full voice transcripts.
+`/saywhat coach` shows the recap under the prompt review once there is enough speech. In daily mode,
+`/saywhat practice` without a sentence shows it too.
 
-`/saywhat coach` and
-`/saywhat coach summary` show prompt quality and saved pronunciation feedback together, with
-separate labels and scores. With daily mode they read the latest local batch; otherwise they use
-the latest available voice analysis. Reading feedback never starts scoring or recording.
+Without Allosaurus or eSpeak, saywhat works as before and practice still checks intonation and pace with numpy;
+`/saywhat` shows what is installed.
 
-If enabled, pronunciation adds each full “I heard” transcript, sound-match estimate, and tips. No
-report is emitted when neither section has data. Successful clips are removed from the inbox; clips that fail to score
-are retained for retry. The inbox isn't an audio archive. Use `--latest` to reprint the last report
-without processing. Do not copy the inbox to a shared machine.
-
-When you want to practice, type `/saywhat practice` without a sentence. It shows flagged words
-and excerpts from the latest completed daily report without starting recording, scoring anything,
-or asking for a new attempt. The daily batch is optional and does not change legacy practice mode
-for users who don't enable it.
-
-Without Allosaurus or eSpeak, saywhat works as before and still checks intonation and pace with
-numpy; `/saywhat` shows what is installed.
-
-The phone recognizer is an automatic listener and can be wrong, so saywhat stays conservative: a
-sound is only called out when the recognizer was confident it heard a *different* sound (a near-tie
-with the right sound counts as right), dropped sounds only count where recognition also struggled
-with that word, and normal accent variation is left alone (weak vowels, diphthong glides, a dropped
-"r" after a vowel, an American flapped "t"). The reference accent is `en-us` by default; set
-`reference_accent` to `en-gb` (or any eSpeak voice) to compare against another. The thresholds have
-not yet been benchmarked on a corpus of real learner speech.
+Practice tips about a single attempt come from the same automatic listener and are often wrong, so take them as things
+to try. Normal variation is left alone (weak vowels, diphthong glides, a dropped "r" after a vowel, an American
+flapped "t").
 
 **Look back on misheard words.** Every word saywhat was unsure of is kept with the words around it, from Hermes and
 from your iPhone, whether it asked, settled the word from the sentence, or fixed it:
@@ -282,8 +273,8 @@ audio over Tailscale, asks about unclear words in a small list, and copies the t
 | `max_candidates` | `4` | choices per uncertain word |
 | `match_window_seconds` | `300` | how long a recording stays matched to your next message |
 | `coach_prompts` | `all` | review sent prompts for later coaching: `all` (typed and dictated), `voice` (dictated only), `off` |
-| `pronunciation_analysis` | `practice` | sound, stress and intonation analysis: `practice` (practice attempts), `all` (also everyday dictation, in the background), `off` |
-| `reference_accent` | `en-us` | eSpeak voice for the reference pronunciation of English, e.g. `en-gb`; other languages use the `language` setting |
+| `pronunciation_analysis` | `all` | `all` (practice, and everyday dictation in the background for the recap), `daily` (recordings wait for the daily report), `practice` (practice attempts only), `off` |
+| `reference_accent` | `en-us` | an eSpeak voice to accept besides American and British English, which always both count; other languages use the `language` setting |
 
 ## Privacy and what it touches
 
@@ -330,6 +321,8 @@ audio over Tailscale, asks about unclear words in a small list, and copies the t
 - **Pronunciation analysis** keeps only findings (which sounds, stress and melody, and counts of the
   sounds that keep coming out differently), never audio. A temporary 16 kHz WAV is written for the
   phone recognizer and deleted right after.
+- **The pronunciation recap** keeps, for 30 days in the shared local file above, counts per sound with the single words
+  they came from, and for doubtful words a few numbers about their sounds. No audio and no sentences.
 - No credentials, no telemetry, no shell commands besides the audio player above and, when it is
   installed, `espeak-ng` (run with the practice sentence's words to look up their pronunciation).
 

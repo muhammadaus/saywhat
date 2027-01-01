@@ -1,114 +1,119 @@
+"""The daily report: it fills the pronunciation part from saved recordings, and explains an empty one."""
+
+import sqlite3
+import stat
+import sys
 import time
-
-from saywhat.daily import DailyQueue, format_report
-from saywhat.runtime import Runtime
-from saywhat.tools import Tools
-
+from contextlib import closing
 
 import pytest
 
+from saywhat import daily, recap
+from saywhat.daily import DailyQueue
+from saywhat.runtime import Runtime
+from saywhat.shared_state import SharedCoachingStore
+from test_recap import SETTINGS, Listener, needs_numpy, utterance
+
+pytestmark = needs_numpy
+
 
 @pytest.fixture(autouse=True)
-def fake_decode(monkeypatch):
+def engines(monkeypatch):
+    import numpy as np
     from saywhat import prosody
-    monkeypatch.setattr(prosody, 'load_audio', lambda path: [0] * prosody.SR)
+    monkeypatch.setattr(recap, "missing", lambda: None)
+    monkeypatch.setattr(prosody, "load_audio", lambda path: np.zeros(prosody.SR * 60, dtype=np.float32))
 
 
-class Analyzer:
-    def analyze(self, samples, text, words, **kwargs):
-        assert samples and text == 'think'
-        return {'phoneme_accuracy': 85, 'words': [{'word': 'think', 'issues': [
-            {'kind': 'dropped', 'say': 'th', 'confidence': 'high', 'tip': 'Try the th sound'}]}]}
+def clip(tmp_path, name="note.ogg"):
+    path = tmp_path / name
+    path.write_bytes(b"fixture audio")
+    return str(path)
 
 
-def test_save_silently_then_batch_and_practice_from_previous_results(tmp_path, store):
-    queue = DailyQueue(tmp_path / 'queue.sqlite3')
-    rt = Runtime(store, lambda key, default: 'daily' if key == 'pronunciation_analysis' else default, daily_queue=queue)
-    rt.pronunciation = Analyzer()
-    from saywhat.provider import _pronunciation
-
-    clip = tmp_path / 'note.ogg'
-    clip.write_bytes(b'fixture audio')
-    utterance = {'id': 'voice1', 'ts': time.time(), 'raw_text': 'I think so. Are you sure?', 'text': 'I think so.'}
-    _pronunciation(rt, utterance, str(clip), [], None)
-    _pronunciation(rt, utterance, str(clip), [], None)
-    assert 'pronunciation' not in utterance
-    assert queue.latest() == []
-    clip.unlink()
-    assert queue.process(rt.pronunciation) == []  # never score the ASR transcript
-    queue.confirm("voice1", [{"term": "think", "start": 0.1, "end": 0.5}])
-    report = queue.process(rt.pronunciation)
-    assert len(report) == 1 and report[0]['target'] == 'think'
-    assert report[0]['score'] == 85
-    assert 'Confirmed target: think' in format_report(report)
-    assert utterance['raw_text'] not in format_report(report)
-    assert format_report([]) == ''
-    assert queue.process(rt.pronunciation) == []
-    assert DailyQueue(queue.path).latest() == report
-    import sqlite3
-    from contextlib import closing
+def waiting(queue):
     with closing(sqlite3.connect(queue.path)) as db:
-        assert db.execute('select audio, note from clips').fetchone() == (None, '')
-    tools = Tools(rt, lambda *args: None, lambda *args: '{}')
-    practice = tools.command('practice')
-    assert 'think' in practice and 'I think so. Are you sure?' not in practice
-    assert rt.practice_target() is None
-    coach = tools.command('coach')
-    assert 'No prompt reviewed yet' in coach
-    assert 'Pronunciation (latest local batch)' in coach and '85/100' in coach
+        return [r[0] for r in db.execute("SELECT id FROM clips WHERE audio IS NOT NULL ORDER BY queued")]
 
 
-def test_unsuccessful_engine_keeps_audio_for_retry(tmp_path):
-    queue = DailyQueue(tmp_path / 'queue.sqlite3')
-    clip = tmp_path / 'note.ogg'
-    clip.write_bytes(b'fixture audio')
-    queue.save(str(clip), {'id': 'voice2', 'raw_text': 'I think so.'}, [], language='en', accent='en-us')
-
-    queue.confirm('voice2', [{'term': 'think', 'start': 0.1, 'end': 0.5}])
-
-    class MissingEngine:
-        def analyze(self, *args, **kwargs):
-            return {'intonation': {'ending': 'fall'}}
-
-    import pytest
-    with pytest.raises(RuntimeError, match='still queued'):
-        queue.process(MissingEngine())
-    assert queue.latest() == []
-    assert len(queue.process(Analyzer())) == 1
+def test_recordings_need_no_answer_to_be_checked(tmp_path, store):
+    queue = DailyQueue(tmp_path / "queue.sqlite3")
+    utt = utterance("very heavy rivers never overflow")
+    assert queue.save(clip(tmp_path), utt, **SETTINGS) and not queue.save(clip(tmp_path), utt, **SETTINGS)
+    assert queue.process(Listener(), store) == 1
+    assert recap.recap(store)["clear_words"] == 5
+    with closing(sqlite3.connect(queue.path)) as db:  # the audio and the words are gone
+        assert db.execute("SELECT audio, note FROM clips").fetchall() == [(None, "")]
+    assert not queue.save(clip(tmp_path), utt, **SETTINGS) and queue.process(Listener(), store) == 0
 
 
-def test_daily_command_writes_prompt_only_or_combined_report(tmp_path, monkeypatch, capsys):
-    import stat
-    import sys
+def test_a_full_inbox_keeps_the_newest_recordings(tmp_path, monkeypatch):
+    monkeypatch.setattr(daily, "MAX_PENDING", 3)
+    queue = DailyQueue(tmp_path / "queue.sqlite3")
+    for n in range(5):
+        assert queue.save(clip(tmp_path), utterance("hello", id=f"u{n}"), **SETTINGS)
+    assert waiting(queue) == ["u2", "u3", "u4"]
+
+
+def test_a_failing_recognizer_keeps_the_audio_and_says_so(tmp_path, store):
+    queue = DailyQueue(tmp_path / "queue.sqlite3")
+    queue.save(clip(tmp_path), utterance("very heavy rivers"), **SETTINGS)
+
+    class Broken:
+        def posteriors(self, samples):
+            raise RuntimeError("weights_only")
+    assert queue.process(Broken(), store) == 0 and waiting(queue) == ["u1"]
+    recap.note_status(store, mode="daily", queue="x")
+    assert "RuntimeError: weights_only" in recap.text(store)
+    assert queue.process(Listener(), store) == 1
+    assert "weights_only" not in recap.text(store)
+
+
+def test_recordings_from_an_older_version_are_dropped(tmp_path, store):
+    queue = DailyQueue(tmp_path / "queue.sqlite3")
+    with closing(queue._open()) as db, db:
+        db.execute("INSERT INTO clips VALUES ('old', x'00', '{\"suffix\": \".ogg\"}', ?)", (time.time(),))
+    assert queue.process(Listener(), store) == 0 and waiting(queue) == []
+
+
+def report(monkeypatch, capsys, *args):
+    monkeypatch.setattr(sys, "argv", ["daily.py", *map(str, args)])
+    daily.main()
+    return capsys.readouterr().out
+
+
+def test_the_report_has_a_pronunciation_part_without_being_told_the_inbox(tmp_path, monkeypatch, capsys):
     from saywhat import pronunciation
-    from saywhat.daily import main
-    from saywhat.shared_state import SharedCoachingStore
-
-    history = tmp_path / 'coaching.json'
-    reports = tmp_path / 'reports'
+    monkeypatch.setattr(pronunciation, "PronunciationAnalyzer", Listener)
+    history, reports = tmp_path / "coaching.json", tmp_path / "reports"
+    shared, queue = SharedCoachingStore(history), DailyQueue(tmp_path / "queue.sqlite3")
     now = int(time.time())
-    SharedCoachingStore(history).set('prompt_reviews', [
-        {'ts': now, 'score': 78, 'habits': ['fillers'], 'nuance': ['mixed_intent'], 'text': 'private prompt text'},
-        {'ts': now - 90000, 'score': 12, 'habits': []},
-    ])
-    command = ['daily.py', '--coaching-store', str(history), '--report-dir', str(reports)]
-    monkeypatch.setattr(sys, 'argv', command)
-    main()
-    output = capsys.readouterr().out
-    assert 'Separate the objectives' in output and 'Pronunciation' not in output
-    assert 'private prompt text' not in output and 'Filler words' not in output
-    (file,) = reports.glob('*.txt')
-    assert file.read_text() == output and stat.S_IMODE(file.stat().st_mode) == 0o600
+    shared.set("prompt_reviews", [{"ts": now, "score": 78, "habits": ["fillers"], "nuance": ["mixed_intent"]}])
 
-    clip = tmp_path / 'note.ogg'
-    clip.write_bytes(b'fixture audio')
-    queue = DailyQueue(tmp_path / 'queue.sqlite3')
-    queue.save(str(clip), {'id': 'voice', 'raw_text': 'I think so. Are you sure?'}, [], language='en', accent='en-us')
-    queue.confirm('voice', [{'term': 'think', 'start': 0.1, 'end': 0.5}])
-    monkeypatch.setattr(pronunciation, 'PronunciationAnalyzer', Analyzer)
-    monkeypatch.setattr(sys, 'argv', command + [str(queue.path)])
-    main()
-    output = capsys.readouterr().out
-    assert 'Separate the objectives' in output and 'Sound match: 85/100' in output
-    assert 'Confirmed target: think' in output and 'I think so. Are you sure?' not in output
-    assert sorted(p.read_text() for p in reports.glob('*.txt')) == sorted([file.read_text(), output])
+    out = report(monkeypatch, capsys, "--coaching-store", history)
+    assert "Separate the objectives" in out and "has not transcribed a voice message" in out
+
+    recap.note_status(shared, mode="daily", queue=str(queue.path))
+    for n in range(10):
+        queue.save(clip(tmp_path), utterance("very heavy rivers never overflow", id=f"u{n}"), **SETTINGS)
+    out = report(monkeypatch, capsys, "--coaching-store", history, "--report-dir", reports)
+    assert "'v' as in very often came out closer to 'w' as in wet" in out and "Separate the objectives" in out
+    assert "very heavy rivers" not in out  # words, never sentences
+    (file,) = reports.glob("*.txt")
+    assert file.read_text() == out and stat.S_IMODE(file.stat().st_mode) == 0o600
+    assert "'v' as in very" in report(monkeypatch, capsys, "--coaching-store", history, "--latest")
+
+    recap.note_status(shared, mode="off")
+    assert "pronunciation" not in report(monkeypatch, capsys, "--coaching-store", history).lower()
+
+
+def test_dictation_in_daily_mode_goes_to_the_inbox(tmp_path, store):
+    from saywhat.provider import _pronunciation
+    queue = DailyQueue(tmp_path / "queue.sqlite3")
+    rt = Runtime(store, lambda key, default: "daily" if key == "pronunciation_analysis" else default, daily_queue=queue)
+    utt = utterance("very heavy rivers")
+    _pronunciation(rt, utt, clip(tmp_path), utt["words"], None, "en")
+    assert waiting(queue) == ["u1"] and "pronunciation" not in utt
+    assert recap.status(store)["queue"] == str(queue.path)
+    _pronunciation(rt, utterance("bonjour", id="u2"), clip(tmp_path), [], None, "fr")
+    assert waiting(queue) == ["u1"] and recap.status(store)["other_language"] == "fr"

@@ -12,10 +12,12 @@ entry point reports what is missing instead of raising.
 from __future__ import annotations
 
 import importlib.util
+import pickle
 import shutil
 import subprocess
 import threading
 import unicodedata
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import Optional
 
@@ -157,12 +159,13 @@ def espeak_binary() -> Optional[str]:
     return shutil.which("espeak-ng") or shutil.which("espeak")
 
 
-def espeak_voice(language: str, accent: str) -> str:
-    """The eSpeak voice for the reference pronunciation: the accent for English, else the language."""
+def espeak_voices(language: str, accent: str) -> list[str]:
+    """The reference pronunciations a word may match. For English that is always both American and
+    British, after the ``reference_accent`` setting; a word said right in any of them is right."""
     lang = (language or "").lower()
     if not lang or lang.startswith("en"):
-        return accent or "en-us"
-    return lang
+        return list(dict.fromkeys([accent or "en-us", "en-us", "en-gb"]))
+    return [lang]
 
 
 @lru_cache(maxsize=4096)
@@ -207,6 +210,45 @@ def expected_phones(text: str, voice: str = "en-us") -> list[dict]:
 TOPK = 5  # alternatives per phone, so near-ties are not reported as errors
 
 
+class _TensorsOnly:
+    """Stands in for ``pickle`` when reading Allosaurus's weights: it can build tensors and nothing else."""
+    _ALLOWED = {("collections", "OrderedDict"), ("torch._utils", "_rebuild_tensor"),
+                ("torch._utils", "_rebuild_tensor_v2"), ("torch._utils", "_rebuild_parameter")}
+    __name__ = "pickle"  # torch names it in its messages
+
+    class Unpickler(pickle.Unpickler):
+        def find_class(self, module, name):
+            if (module, name) in _TensorsOnly._ALLOWED or module == "torch" and name.endswith("Storage"):
+                return super().find_class(module, name)
+            raise pickle.UnpicklingError(f"{module}.{name} has no place in a model's weights")
+
+    @classmethod
+    def load(cls, file, **kwargs):
+        return cls.Unpickler(file, **kwargs).load()
+
+
+def _open_allosaurus():
+    """Allosaurus's model file dates from 2020, in a format that recent PyTorch releases refuse to read by
+    default. Read it the old way, for this file only, accepting nothing but tensors."""
+    from allosaurus.am import utils
+    from allosaurus.app import read_recognizer
+    real = utils.torch
+
+    class Torch:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        @staticmethod
+        def load(path, **kwargs):
+            return real.load(path, weights_only=False, pickle_module=_TensorsOnly, **kwargs)
+
+    utils.torch = Torch()
+    try:
+        return read_recognizer()
+    finally:
+        utils.torch = real
+
+
 class PhoneRecognizer:
     """Allosaurus, loaded on first use and shared across threads. ``recognize`` takes a 16 kHz
     mono WAV and returns timed broad phones."""
@@ -222,13 +264,40 @@ class PhoneRecognizer:
     def _load(self):
         with self._lock:
             if self._model is None:
-                from allosaurus.app import read_recognizer
-                self._model = read_recognizer()
+                self._model = _open_allosaurus()
             return self._model
 
     def recognize(self, wav_path: str, lang: str = "eng") -> list[dict]:
         raw = self._load().recognize(wav_path, lang, topk=TOPK, timestamp=True)
         return parse_timed(raw)
+
+    def posteriors(self, wav_path: str, lang: str = "eng") -> Posteriors:
+        """What Allosaurus heard before it settles on one phone per moment."""
+        import numpy as np
+        from allosaurus.am.utils import move_to_ndarray, move_to_tensor
+        from allosaurus.audio import read_audio
+        model = self._load()
+        feats = np.nan_to_num(model.pm.compute(read_audio(wav_path)))  # pure silence has no features
+        batch, lengths = move_to_tensor([feats[None], np.array([len(feats)], dtype=np.int32)], model.config.device_id)
+        scores = move_to_ndarray(model.am(batch, lengths))[0].astype(np.float64)
+        mask = model.lm.inventory.get_mask(lang, approximation=False)
+        columns = sorted(mask.unit_map)  # 0 is the blank
+        scores = scores[:, columns]
+        scores = np.exp(scores - scores.max(axis=1, keepdims=True))
+        scores /= scores.sum(axis=1, keepdims=True)
+        names = [(broad(u) or [""])[0] for u in mask.get_units(columns)[1:]]
+        phones = sorted(set(names) - {""})
+        member = np.array([[name == p for p in phones] for name in names], dtype=np.float64)
+        return Posteriors(scores[:, 0], scores[:, 1:] @ member, phones, model.config.window_shift)
+
+
+@dataclass
+class Posteriors:
+    """How likely each broad phone is in each 10 ms frame: ``phones`` names the columns of ``probs``."""
+    blank: "object"   # (frames,)
+    probs: "object"   # (frames, phones)
+    phones: list[str]
+    shift: float = 0.01
 
 
 def parse_timed(raw: str) -> list[dict]:
@@ -388,6 +457,16 @@ def compare(words: list[dict], heard: list[dict]) -> dict:
     total = sum(r["total"] for r in out)
     for rec in out:
         rec["matched"] = round(rec["matched"], 1)
+    return {"words": out, "accuracy": round(100 * sum(r["matched"] for r in out) / total) if total else None}
+
+
+def compare_any(references: list[list[dict]], heard: list[dict]) -> dict:
+    """``compare`` against several accents, keeping for each word the accent it matches best."""
+    results = [compare(words, heard)["words"] for words in references]
+    best = [max(range(len(results)), key=lambda v: results[v][k]["matched"] / max(results[v][k]["total"], 1))
+            for k in range(len(results[0]))]
+    out = [results[v][k] for k, v in enumerate(best)]
+    total = sum(r["total"] for r in out)
     return {"words": out, "accuracy": round(100 * sum(r["matched"] for r in out) / total) if total else None}
 
 

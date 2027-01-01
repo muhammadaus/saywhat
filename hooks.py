@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-import sqlite3
 
 from .align import norm, normalize, replacements, tokens
 from .confidence import confirmed_text, span_in_context
@@ -194,22 +193,6 @@ def _resolve(rt: Runtime, utt: dict) -> None:
         said = {normalize(sp["heard"]): _span_choice(sp, pairs) for sp in utt["spans"]} if pairs is not None else {}
         rt.words.confirm(utt["id"], {**said, **answers})
         rt.coach(meant, utterance=utt)
-        queue = rt.daily_queue()
-        if queue and answers:
-            counts = {}
-            for sp in utt['spans']:
-                key = normalize(sp['heard'])
-                counts[key] = counts.get(key, 0) + 1
-            spans = []
-            for sp in utt['spans']:
-                key = normalize(sp['heard'])
-                term = answers.get(key, '')
-                if counts[key] == 1 and re.fullmatch(r"[A-Za-z][A-Za-z'-]{1,39}", term):
-                    spans.append({'term': term, 'start': sp['s'], 'end': sp['e']})
-            try:
-                queue.confirm(utt['id'], spans)
-            except (OSError, sqlite3.Error):
-                pass  # scheduled feedback must not block dictation
 
     rt.mark(utt, resolved=True, awaiting_repeat=None)
     stats = rt.store.get("stats", None) or {}
