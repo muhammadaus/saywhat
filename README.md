@@ -37,6 +37,15 @@ recording went from three uncertain words to zero questions over a few turns.
 | **Ask** (choose) | There are candidates but the evidence is not strong enough | Sentence choices, then word choices, as above. |
 | **Ask** (unfamiliar) | Nothing similar is known and the recognizer was below `ask_unfamiliar_below` | `"zorblax"` → *as heard · I'll say it again · Other*. Say it again by voice, or spell it (`z-o-r-b-l-a-x`, "zulu oscar …", or dictated letters). A word you confirm is added to your dictionary and not asked again. |
 
+**The whole message decides whether you are asked.** Speech recognition rates each word by sound alone, so a
+word can be doubtful even though the sentence makes it obvious. With `ask_back: context` (the default), your
+agent's model first reads the full message and the conversation. If only one reading makes sense, it carries on
+and says in one short line how it read the word, so you can object. It asks when two readings make sense and lead
+to different actions, and when the word decides what gets deleted, sent, paid for, published or deployed. Terms in
+your dictionary are marked for it, so "open the full request and read the review comments" can be read as "pull
+request" without a question, while "log the full request body" can stay as you said it. Nothing is added to your dictionary from a word
+settled this way; only your own answers teach it. Set `ask_back` to `always` to be asked about every doubtful word.
+
 When most of a message is unclear, saywhat asks you to say the whole thing again instead of
 asking word by word.
 
@@ -53,7 +62,7 @@ automatic corrections were undone.
 |---|---|
 | **STT provider `saywhat`** | Local [faster-whisper](https://github.com/SYSTRAN/faster-whisper) with per-word probabilities. Words below the confidence threshold become *uncertain spans*. Each span gets ranked candidates from four sources: your learned mishearings; sound-alike matches against your dictionary and a seed lexicon of ~165 technical terms (letter-name aware, so "x" → EKS); a second **re-listen** pass biased toward those candidates; and the words exactly as heard. |
 | **`pre_transcription` hook** | Puts your personal vocabulary into the recognizer prompt, for any STT provider. |
-| **`pre_llm_call` hook** | When your message is a fresh dictation with uncertain words, tells the agent to confirm via `clarify` first: sentence choices, then word choices. Typed messages and confident dictation pass through untouched. |
+| **`pre_llm_call` hook** | When your message is a fresh dictation with uncertain words, asks the agent to settle them from the whole message, and to confirm via `clarify` when the meaning is still unclear: sentence choices, then word choices. Typed messages and confident dictation pass through untouched. |
 | **`post_tool_call` hook** | Reads your `clarify` answers and learns *heard → meant* pairs. It only learns about words saywhat itself flagged, so a confused or prompt-injected model can't rewrite your dictionary. |
 | **Practice mode** | Say a sentence you want to get across. saywhat compares what you meant with what a *neutral* listener (no personal vocabulary) heard, gives word-by-word verdicts and concrete tips ("spell it out: E. K. S."; "the 'pg' sound didn't come through"), plays a slow model pronunciation, and tracks your score across attempts. |
 | **Pronunciation analysis** (optional) | Below the word level. [Allosaurus](https://github.com/xinjli/allosaurus) recognizes the *phones* you actually produced, [eSpeak NG](https://github.com/espeak-ng/espeak-ng) gives the phones the sentence calls for, and a feature-weighted alignment points at the sounds that came out differently ("'th' as in think came out closer to 's' as in sip: let the tongue rest lightly between the teeth"). Pitch, loudness and timing (Praat via `praat-parselmouth`, or a built-in numpy tracker) check **word stress** (which syllable stood out), **intonation** (a flat melody, a question that should rise, a statement that should fall) and **pace**. All on CPU, all local. |
@@ -204,9 +213,11 @@ Coaching reviews the text you finally meant (after any `clarify` answer), never 
 pronunciation or pace, never changes your dictionary, and reports a *prompt score* that is separate
 from practice's clarity score.
 
-**Your dictionary:**
+**Your dictionary.** Make your own when you start: speech recognition gets much better at words it has been
+told to expect. saywhat comes with no preset list for this; it suggests setup once, on your first dictated message.
 
 ```
+/saywhat setup pull request, unit tests, staging, pgvector
 /saywhat                          status: terms, automatic fixes, hardest words
 /saywhat teach engine x = nginx   always turn "engine x" into nginx
 /saywhat forget nginx
@@ -214,6 +225,15 @@ from practice's clarity score.
 
 If saywhat corrected something without asking and got it wrong, just say so; the agent calls
 `saywhat_dictionary` with `reject`, and that pair is asked about from then on.
+
+List about 10 to 40 words and phrases you say often, especially ones it gets wrong. Recognition uses the 40
+you use most; much longer lists made it drop words in our tests. Not sure what to list? Ask the agent to *"suggest terms from this
+project for my voice dictionary"* and choose from what it shows you. Phrases help too: with "pull request" in
+your dictionary, hearing "full request" makes saywhat check which you meant, even when the recognizer sounded sure.
+
+If you only dictate in English, set `language` to `en`: auto-detection sometimes took accented English for another
+language in our tests. If words are still missed, `whisper_model: small` was noticeably more accurate than `base`
+and took up to twice as long on a 4-core CPU.
 
 Or ask the agent ("add Supabase to my voice dictionary"). It uses the `saywhat_dictionary` tool.
 A fix the *model* teaches is offered first but only becomes automatic once you confirm it.
@@ -238,6 +258,7 @@ audio over Tailscale, and a page shows the text and asks about unclear words. Se
 | `auto_correct_after` | `3` | confirmations before a mishearing is fixed silently |
 | `auto_correct_confidence` | `0.9` | calibrated confidence needed to fix a strongly supported mishearing without asking; `1` turns it off |
 | `ask_unfamiliar_below` | `0.45` | ask you to repeat or spell a word nothing similar is known for, below this confidence; `0` turns it off |
+| `ask_back` | `context` | `context`: ask only when the whole message leaves the meaning unclear; `always`: ask about every uncertain word |
 | `max_candidates` | `4` | choices per uncertain word |
 | `match_window_seconds` | `300` | how long a recording stays matched to your next message |
 | `coach_prompts` | `all` | review sent prompts for later coaching: `all` (typed and dictated), `voice` (dictated only), `off` |

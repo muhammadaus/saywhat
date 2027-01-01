@@ -12,6 +12,7 @@ from agent.transcription_provider import TranscriptionProvider
 
 from .align import normalize
 from .confidence import analyze, hotword_terms, words_from_segments
+from .dictionary import HINT_TERMS, recognizer_hint
 from .runtime import Runtime
 
 NAME = "saywhat"
@@ -68,9 +69,12 @@ def transcribe_utterance(runtime: Runtime, recognizer: Recognizer, file_path: st
     # While practising, listen like a stranger would: no personal vocabulary, no learned fixes,
     # so the score reflects how clearly the user is understood, not how well saywhat knows them.
     practising = bool(runtime.practice_target())
-    personal = [] if practising else runtime.dictionary.prompt_terms(30)
+    personal = [] if practising else runtime.dictionary.prompt_terms(HINT_TERMS)
+    hint = recognizer_hint(personal)
+    if hint and prompt:  # saywhat's own pre_transcription hook adds the same sentence; twice only costs time
+        prompt = prompt.replace(hint, "").strip() or None
     words = recognizer.words(file_path, model=model, device=device, language=language,
-                             prompt=None if practising else prompt, hotwords=" ".join(personal) or None)
+                             prompt=None if practising else prompt, hotwords=hint)
     d = runtime.dictionary
 
     infer = runtime.setting("auto_correct_confidence")

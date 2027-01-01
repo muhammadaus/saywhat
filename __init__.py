@@ -52,7 +52,7 @@ def register(ctx, **kwargs):
     ctx.register_tool(name="saywhat_dictionary", toolset=TOOLSET, schema=schemas.DICTIONARY,
                       handler=tools.dictionary, emoji="📖")
     ctx.register_command("saywhat", tools.command, description="saywhat status, practice, prompt coaching and dictionary",
-                         args_hint="[practice <sentence> | practice stop | coach [summary|daily|clear] | teach <heard> = <term> | forget <term>]")
+                         args_hint="[setup <terms> | practice <sentence> | practice stop | coach [summary|daily|clear] | teach <heard> = <term> | forget <term>]")
 
     def make_inbox(folder):
         inbox_rt = voice_inbox.InboxRuntime(rt.store, ctx.get_config)

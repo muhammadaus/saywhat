@@ -6,8 +6,9 @@ import json
 import re
 import sqlite3
 
-from .align import normalize, replacements, tokens
+from .align import norm, normalize, replacements, tokens
 from .confidence import confirmed_text
+from .dictionary import HINT_TERMS, recognizer_hint
 from .runtime import Runtime
 from .spelling import parse_spelling
 
@@ -17,7 +18,6 @@ REPEAT_CHOICE = "I'll say it again"
 MAX_QUESTIONS = 5          # clarify asks at most this many questions per call
 MAX_REPEAT_WORDS = 6       # a longer recording while waiting for a repeat is a new message
 _WORD_Q = re.compile(r"^saywhat: What did you mean by '(.+)'\?$")
-_PROMPT_TERMS = 40
 MAX_TERM_CHARS = 64        # longest word-level answer saywhat will learn
 MAX_SENTENCE_CHARS = 1000  # longest sentence answer saywhat will diff against what it heard
 
@@ -29,10 +29,10 @@ def word_question(heard: str) -> str:
 def make_pre_transcription(rt: Runtime):
     def pre_transcription(prompt=None, **kwargs):
         """Put the personal vocabulary in the recognizer prompt (most important last)."""
-        terms = rt.dictionary.prompt_terms(_PROMPT_TERMS)
+        terms = rt.dictionary.prompt_terms(HINT_TERMS)
         if not terms or rt.practice_target():  # practice is scored by a neutral listener
             return None
-        vocab = "Vocabulary: " + ", ".join(reversed(terms)) + "."
+        vocab = recognizer_hint(terms)  # the saywhat provider recognizes this and does not send it twice
         return {"prompt": f"{prompt.strip()} {vocab}" if prompt and prompt.strip() else vocab}
     return pre_transcription
 
@@ -53,6 +53,19 @@ def _fixes_line(utt: dict) -> list[str]:
     return lines
 
 
+def _offer_setup(rt: Runtime, out: dict | None) -> dict | None:
+    """Suggest once, on the first dictated message, that the user makes their own dictionary."""
+    if rt.store.get("setup_offered", None) or not rt.dictionary.needs_setup():
+        return out
+    rt.store.set("setup_offered", True)
+    offer = (
+        "[saywhat] First dictation with saywhat. After you have dealt with the message, add one short line "
+        "suggesting the user makes their own voice dictionary: about 10 to 40 words and phrases they say often and "
+        "that get misheard, with `/saywhat setup pull request, pgvector, ...`. They can also ask you to suggest "
+        "terms from their project. Do not add any terms unless they ask. Say this only once.")
+    return {"context": f'{out["context"]}\n\n{offer}' if out else offer}
+
+
 def _garbled_context(utt: dict) -> str:
     return "\n".join([
         "[saywhat] The user's message was dictated by voice and most of it could not be made out "
@@ -65,24 +78,59 @@ def _unfamiliar_question(sp: dict) -> dict:
     return {"question": word_question(sp["heard"]), "choices": [sp["heard"], REPEAT_CHOICE]}
 
 
-def _clarify_context(utt: dict) -> str:
+CONTEXT_CHECK = (
+    "First read the whole message, together with the conversation so far, and decide what the user most likely said. "
+    "The recognizer judged each word by sound alone; you can judge the meaning. For every uncertain word:\n"
+    "- Settle it yourself, without asking, when only one candidate makes sense in this message, or when every "
+    "candidate would have you do the same thing. Choose a listed candidate or the words as heard. A term marked "
+    "\"in the user's dictionary\" is one they really use, so prefer it when it fits the meaning, but not when the "
+    "words as heard fit just as well.\n"
+    "- It is still unclear when two candidates both make sense and would lead to different actions, or when you would "
+    "be guessing at a word that matters. It is also unclear, however likely one candidate looks, when the word decides "
+    "what gets deleted, overwritten, sent, paid for, published or deployed, unless the conversation already "
+    "names that exact target.\n"
+    "If every word is settled, do not call `clarify`. Carry on with the message, and start your reply with one short "
+    "line saying how you read the words you changed, so the user can object. If the user says a reading was wrong, "
+    "use their wording and call `saywhat_dictionary`: action \"reject\" with term=<your reading> and "
+    "heard_as=<what was heard> if the words were right as heard, or action \"teach\" with term=<the right word> "
+    "and heard_as=<what was heard> if they meant something else.\n"
+    "If any word is still unclear, ask before acting on the message. ")
+
+
+def _asks_by_context(rt: Runtime) -> bool:
+    return str(rt.setting("ask_back")).strip().lower() != "always"
+
+
+def _in_dictionary(rt: Runtime, text: str) -> bool:
+    """A term the user added or confirmed themselves. One the model suggested is not evidence yet."""
+    key = norm(text)
+    return any(e.get("source") != "suggested" and key in (norm(t), norm(t) + "s")
+               for t, e in rt.dictionary.terms().items())
+
+
+def _clarify_context(rt: Runtime, utt: dict) -> str:
+    by_context = _asks_by_context(rt)
     ambiguous = [sp for sp in utt["spans"] if sp["kind"] == "ambiguous"]
     unfamiliar = [sp for sp in utt["spans"] if sp["kind"] == "unfamiliar"]
     lines = ["[saywhat] The user's message was dictated by voice and speech recognition was unsure "
-             "of some words. Confirm before acting on it.", f'Heard: "{utt["text"]}"']
+             "of some words." + ("" if by_context else " Confirm before acting on it."), f'Heard: "{utt["text"]}"']
     lines += _fixes_line(utt)
     lines.append("Uncertain words (recognizer confidence, then candidates best first):")
     for n, sp in enumerate(utt["spans"], 1):
         if sp["kind"] == "unfamiliar":
-            lines.append(f'  {n}. "{sp["heard"]}" ({round(sp["p"] * 100)}%): nothing similar is known; ask the user')
+            lines.append(f'  {n}. "{sp["heard"]}" ({round(sp["p"] * 100)}%): nothing similar is known'
+                         + ("" if by_context else "; ask the user"))
         else:
-            cands = " | ".join(c["text"] for c in sp["candidates"])
+            cands = " | ".join(
+                c["text"] + (" (in the user's dictionary)" if by_context and _in_dictionary(rt, c["text"]) else "")
+                for c in sp["candidates"])
             lines.append(f'  {n}. "{sp["heard"]}" ({round(sp["p"] * 100)}%): {cands}')
     first = []
     if ambiguous:
         first.append({"question": SENTENCE_Q, "choices": utt["readings"] + [WORD_BY_WORD]})
     first += [_unfamiliar_question(sp) for sp in unfamiliar][:MAX_QUESTIONS - len(first)]
-    lines += ["Before doing anything else, call the `clarify` tool with exactly:",
+    lines += [CONTEXT_CHECK + "Call the `clarify` tool with exactly:" if by_context else
+              "Before doing anything else, call the `clarify` tool with exactly:",
               "  questions=" + json.dumps(first, ensure_ascii=False)]
     if ambiguous:
         words = [{"question": word_question(sp["heard"]), "choices": [c["text"] for c in sp["candidates"]]}
@@ -222,9 +270,9 @@ def make_pre_llm_call(rt: Runtime):
         if not utt["spans"]:
             rt.mark(utt, resolved=True)
             if utt["auto"]:
-                return {"context": "\n".join(["[saywhat] Dictated by voice."] + _fixes_line(utt))}
-            return None
-        return {"context": _clarify_context(utt)}
+                return _offer_setup(rt, {"context": "\n".join(["[saywhat] Dictated by voice."] + _fixes_line(utt))})
+            return _offer_setup(rt, None)
+        return _offer_setup(rt, {"context": _clarify_context(rt, utt)})
     return pre_llm_call
 
 
