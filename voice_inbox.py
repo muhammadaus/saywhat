@@ -1,11 +1,13 @@
 """``hermes saywhat listen``: transcribe recordings from your phone, over your private Tailscale network.
 
-An iPhone Shortcut posts a recording and gets back the address of a page on this server. The page
-shows the text, asks about the words recognition was unsure of, and copies the result. Recordings
-are kept on this machine, each next to a JSON file with its text.
+An iPhone Shortcut posts a recording to ``/voice`` and gets back what to ask about the words
+recognition was unsure of. It shows those as lists, posts what the user picked to ``next``, and gets
+the finished text to copy. No browser is involved. Recordings are kept on this machine, each next to
+a JSON file with its text.
 
 There is no password: the server only listens on this machine or its Tailscale address, so Tailscale
-decides which devices can reach it. Reading a transcript also needs its unguessable id.
+decides which devices can reach it. Reading a transcript also needs its unguessable id, and requests
+from web pages are refused.
 """
 
 from __future__ import annotations
@@ -26,8 +28,8 @@ from typing import Callable
 from urllib.parse import urlparse
 
 from .align import normalize
-from .confidence import confirmed_parts, confirmed_text
-from .hooks import MAX_SENTENCE_CHARS, MAX_TERM_CHARS, learn_from_sentence, learn_word
+from .confidence import confirmed_text, span_in_context
+from .hooks import MAX_QUESTIONS, MAX_TERM_CHARS, learn_word
 from .runtime import Runtime
 from .spelling import parse_spelling
 
@@ -37,11 +39,12 @@ DEFAULT_FOLDER = "~/saywhat-recordings"
 DEFAULT_PORT = 8765
 MAX_AUDIO_BYTES = 100 * 1024 * 1024
 MAX_JSON_BYTES = 256 * 1024
-KEEP_OPEN = 200          # recent recordings whose page still works; the files themselves stay
+KEEP_OPEN = 200          # recent recordings that can still be answered; the files themselves stay
+HEARTBEAT_SECONDS = 10   # how often a phone waiting for a long recording hears from the server
+OTHER = "Something else"  # the Shortcut may ask the user to type when this is picked
 _TAILNET = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 _EXTENSIONS = {"audio/webm": ".webm", "audio/ogg": ".ogg", "audio/mpeg": ".mp3", "audio/wav": ".wav",
                "audio/x-wav": ".wav", "audio/aac": ".aac", "audio/flac": ".flac"}  # else m4a, as iPhones record
-_PAGE = Path(__file__).with_name("voice_page.html")
 
 
 class InboxRuntime(Runtime):
@@ -66,8 +69,7 @@ class VoiceInbox:
 
     # -- receiving -------------------------------------------------------------
     def receive(self, audio: bytes, content_type: str = "") -> str:
-        """Keep a recording and queue it for recognition. Returns its id at once, so a long
-        recording can't time out the phone."""
+        """Keep a recording and queue it for recognition. Returns its id at once."""
         rid = secrets.token_urlsafe(16)
         ext = _EXTENSIONS.get(content_type.split(";")[0].strip().lower(), ".m4a")
         path = self._folder / f"{time.strftime('%Y-%m-%d_%H%M%S')}_{secrets.token_hex(3)}{ext}"
@@ -75,9 +77,14 @@ class VoiceInbox:
         with self._lock:
             while len(self._items) >= KEEP_OPEN:
                 self._items.pop(next(iter(self._items)))
-            self._items[rid] = {"status": "working", "path": path}
+            self._items[rid] = {"status": "working", "path": path, "ready": threading.Event()}
         self._queue.put(rid)
         return rid
+
+    def wait(self, rid: str, seconds: float) -> bool:
+        """Whether the recording has been transcribed, or has failed, within ``seconds``."""
+        item = self._items.get(rid)
+        return item is None or item["ready"].wait(seconds)
 
     def _work(self) -> None:
         while True:
@@ -85,48 +92,65 @@ class VoiceInbox:
             if item is None:
                 continue
             try:
-                utt = self._transcribe(str(item["path"]))
-                if not utt["text"].strip():
-                    item.update(status="failed", error="No speech was heard in that recording.")
-                    continue
-                item["utterance"] = utt
-                if utt["spans"] or utt.get("garbled"):
-                    self._save_text(item, utt["text"], {})
-                    item["status"] = "review"
-                else:
-                    self._finish(item, utt["text"], {})
+                self._recognize(item)
             except Exception:
                 log.warning("saywhat could not transcribe %s", item["path"].name, exc_info=True)
                 item.update(status="failed", error="That recording could not be transcribed. It is saved on your "
                                                    "server, and the server's log says why.")
+            item["ready"].set()
 
-    # -- answering ---------------------------------------------------------------
-    def settle(self, rid: str, text: str | None, answers: dict[str, str]) -> dict | None:
-        """The user is done with the page. ``answers`` maps a flagged word, as heard, to what they
-        tapped; ``text`` is the whole text if they edited it by hand. Only flagged words can teach."""
+    def _recognize(self, item: dict) -> None:
+        utt = self._transcribe(str(item["path"]))
+        if not utt["text"].strip():
+            item.update(status="failed", error="No speech was heard in that recording.")
+            return
+        item["utterance"] = utt
+        if not utt["spans"] and not utt.get("garbled"):
+            return self._finish(item, utt["text"], {})
+        # Ask about the least certain words, each once, in the order they were said.
+        asked = {}
+        for sp in sorted(utt["spans"], key=lambda sp: sp["p"]):
+            asked.setdefault(normalize(sp["heard"]), sp)
+        item["asked"] = [] if utt.get("garbled") else sorted(list(asked.values())[:MAX_QUESTIONS], key=lambda sp: sp["i"])
+        self._save_text(item, utt["text"], {})  # kept even if the phone never answers
+        item["status"] = "review"
+
+    # -- asking and answering ------------------------------------------------------
+    def questions(self, rid: str) -> list[dict] | None:
+        """What the Shortcut should ask, as lists to pick from. Cancelling a list stops the Shortcut,
+        so nothing is copied."""
+        item = self._items.get(rid)
+        if item is None:
+            return None
+        if item["status"] == "failed":
+            return [{"prompt": item["error"] + " Tap Cancel.", "choices": ["OK"]}]
+        if item["status"] != "review":
+            return []
+        utt = item["utterance"]
+        if utt.get("garbled"):
+            return [{"prompt": "Most of that was unclear. Tap Cancel to say it again, or copy it as heard: " + utt["text"][:200],
+                     "choices": ["Copy as heard"]}]
+        return [{"prompt": f'Unsure about "{sp["heard"]}" in: {span_in_context(utt, sp)}',
+                 "choices": [c["text"] for c in sp["candidates"]] + [OTHER]} for sp in item["asked"]]
+
+    def settle(self, rid: str, answers: list[str]) -> str | None:
+        """The finished text. ``answers`` are the user's picks, one for each question, in order."""
         item = self._items.get(rid)
         if item is None:
             return None
         with self._lock:
-            if item["status"] != "review":
-                return self.view(rid)
-            utt, rt = item["utterance"], self._rt
-            spans = {normalize(sp["heard"]): sp for sp in utt["spans"]}
-            picked = {}
-            for heard, answer in answers.items():
-                answer = parse_spelling(answer.strip()) or answer.strip()
-                if normalize(heard) in spans and 0 < len(answer) <= MAX_TERM_CHARS:
-                    picked[normalize(heard)] = answer
-            if text is not None and text.strip():
-                final = text.strip()
-                if len(final) <= MAX_SENTENCE_CHARS and spans and not utt.get("garbled"):
-                    learn_from_sentence(rt, utt, final)
-            else:
-                for key, answer in picked.items():
-                    learn_word(rt, spans[key], answer)
-                final = confirmed_text(utt, picked)
-            self._finish(item, final, {spans[k]["heard"]: v for k, v in picked.items()})
-        return self.view(rid)
+            if item["status"] == "review":
+                picked, asked = {}, item["asked"]
+                # A missing answer would shift the rest onto the wrong words, so then none of them count.
+                for sp, answer in zip(asked, answers if len(answers) == len(asked) else ()):
+                    answer = parse_spelling(answer.strip()) or answer.strip()
+                    if 0 < len(answer) <= MAX_TERM_CHARS and answer != OTHER:
+                        picked[normalize(sp["heard"])] = answer
+                        learn_word(self._rt, sp, answer)
+                self._finish(item, confirmed_text(item["utterance"], picked),
+                             {sp["heard"]: picked[normalize(sp["heard"])] for sp in asked
+                              if normalize(sp["heard"]) in picked})
+        return item.get("text") or item.get("error") or ""
 
     def _finish(self, item: dict, text: str, answers: dict[str, str]) -> None:
         self._rt.mark(item["utterance"], resolved=True)
@@ -145,47 +169,24 @@ class VoiceInbox:
         with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as handle:
             handle.write(data)
 
-    # -- showing -----------------------------------------------------------------
-    def view(self, rid: str) -> dict | None:
-        item = self._items.get(rid)
-        if item is None:
-            return None
-        out = {"status": item["status"]}
-        if item["status"] == "failed":
-            out["error"] = item["error"]
-        elif item["status"] == "done":
-            out["text"] = item["text"]
-        elif item["status"] == "review":
-            utt, questions = item["utterance"], {}
-            for sp in utt["spans"]:
-                questions.setdefault(normalize(sp["heard"]), {
-                    "heard": sp["heard"], "sure": round(sp["p"] * 100),
-                    "choices": [c["text"] for c in sp["candidates"]]})
-            out.update(parts=confirmed_parts(utt), garbled=bool(utt.get("garbled")),
-                       questions=list(questions.values()))
-        return out
-
 
 def make_server(inbox: VoiceInbox, host: str, port: int) -> ThreadingHTTPServer:
-    page = _PAGE.read_bytes()
-
     class Handler(BaseHTTPRequestHandler):
         timeout = 60
 
-        def _send(self, status: int, body: bytes, kind: str) -> None:
+        def _send(self, status: int, body: bytes | None, kind: str = "application/json") -> None:
+            """Without a ``body``, its length isn't known yet: closing the connection ends it."""
             self.send_response(status)
-            for name, value in (("Content-Type", kind), ("Content-Length", str(len(body))),
-                                ("Cache-Control", "no-store"), ("Referrer-Policy", "no-referrer"),
-                                ("X-Content-Type-Options", "nosniff"),
-                                ("Content-Security-Policy",
-                                 "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-                                 "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")):
-                self.send_header(name, value)
+            self.send_header("Content-Type", kind)
+            if body is not None:
+                self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
-            self.wfile.write(body)
+            self.wfile.write(body or b"")
 
         def _json(self, status: int, data: dict) -> None:
-            self._send(status, json.dumps(data, ensure_ascii=False).encode(), "application/json")
+            self._send(status, json.dumps(data, ensure_ascii=False).encode())
 
         def _refuse(self, status: int, message: str) -> None:
             self.close_connection = True  # the body may be unread
@@ -199,45 +200,59 @@ def make_server(inbox: VoiceInbox, host: str, port: int) -> ThreadingHTTPServer:
             return self.rfile.read(int(length))
 
         def do_GET(self):
-            path = urlparse(self.path).path
-            if path == "/":
+            if urlparse(self.path).path == "/":
                 return self._send(200, b"saywhat is listening.\n", "text/plain; charset=utf-8")
-            match = re.fullmatch(r"/r/([\w-]+)(/state)?", path)
-            view = inbox.view(match[1]) if match else None
-            if match and not match[2]:
-                return self._send(200, page, "text/html; charset=utf-8")
-            if view is None:
-                return self._json(404, {"error": "This page has expired. The recording is still on your server."})
-            return self._json(200, view)
+            return self._json(404, {"error": "Not found."})
 
         def do_POST(self):
             path = urlparse(self.path).path
-            origin = self.headers.get("Origin")
-            here = self.headers.get("Host", "")
+            if self.headers.get("Origin"):  # a website open on one of your devices, not the Shortcut
+                return self._refuse(403, "Web pages can't use this.")
             if path == "/voice":
-                if origin:  # a website open on one of your devices, not the Shortcut
-                    return self._refuse(403, "Recordings can't be sent from a web page.")
-                audio = self._body(MAX_AUDIO_BYTES)
-                if audio is None:
-                    return None
-                rid = inbox.receive(audio, self.headers.get("Content-Type", ""))
-                scheme = "https" if self.headers.get("X-Forwarded-Proto") == "https" else "http"
-                return self._json(200, {"page": f"{scheme}://{here}/r/{rid}"})
-            match = re.fullmatch(r"/r/([\w-]+)/done", path)
-            if not match or not origin or urlparse(origin).netloc != here:
-                return self._refuse(404, "Not found.")
+                return self._voice()
+            match = re.fullmatch(r"/r/([\w-]+)", path)
+            return self._answers(match[1]) if match else self._refuse(404, "Not found.")
+
+        def _voice(self):
+            audio = self._body(MAX_AUDIO_BYTES)
+            if audio is None:
+                return
+            rid = inbox.receive(audio, self.headers.get("Content-Type", ""))
+            scheme = "https" if self.headers.get("X-Forwarded-Proto") == "https" else "http"
+            waiting = not inbox.wait(rid, HEARTBEAT_SECONDS)
+            try:
+                if waiting:
+                    # A phone may give up on a server that stays silent. JSON may start with spaces,
+                    # so send one now and then until the text is ready.
+                    self._send(200, None)
+                    while True:
+                        self.wfile.write(b" ")
+                        if inbox.wait(rid, HEARTBEAT_SECONDS):
+                            break
+                reply = {"ask": inbox.questions(rid) or [], "next": f"{scheme}://{self.headers.get('Host', '')}/r/{rid}"}
+                if waiting:
+                    self.wfile.write(json.dumps(reply, ensure_ascii=False).encode())
+                else:
+                    self._json(200, reply)
+            except OSError:
+                pass  # the phone hung up; the recording and its text are still saved
+
+        def _answers(self, rid: str):
             body = self._body(MAX_JSON_BYTES)
             if body is None:
                 return None
             try:
-                data = json.loads(body)
-                text, answers = data.get("text"), data.get("answers") or {}
-                if not (text is None or isinstance(text, str)) or not all(isinstance(v, str) for v in answers.values()):
+                answers = json.loads(body).get("answers") or []
+                if isinstance(answers, str):  # Shortcuts puts a list into a text field one item per line
+                    answers = answers.splitlines()
+                if not isinstance(answers, list) or not all(isinstance(a, str) for a in answers):
                     raise ValueError
             except (ValueError, AttributeError):
                 return self._json(400, {"error": "Malformed request."})
-            view = inbox.settle(match[1], text, answers)
-            return self._json(200, view) if view else self._json(404, {"error": "This page has expired."})
+            text = inbox.settle(rid, answers)
+            if text is None:
+                return self._json(404, {"text": "That recording has expired. It is still on your server."})
+            return self._json(200, {"text": text})
 
         def log_message(self, format, *args):  # noqa: A002 - ids in the log would open transcripts
             line = re.sub(r"/r/[\w-]+", "/r/...", format % args)

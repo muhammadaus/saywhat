@@ -305,7 +305,7 @@ def learn_word(rt: Runtime, sp: dict, answer: str) -> None:
     _learn_outcome(rt, sp, answer)
 
 
-def learn_from_sentence(rt: Runtime, utt: dict, answer: str) -> int:
+def _learn_from_sentence(rt: Runtime, utt: dict, answer: str) -> int:
     """Learn the span-level differences between what was heard and the sentence the user chose."""
     flagged = {normalize(t) for sp in utt["spans"] for t in tokens(sp["heard"])}
     pairs = replacements(utt["text"], answer)
@@ -347,7 +347,7 @@ def make_post_tool_call(rt: Runtime):
                     continue
                 if len(answer) > MAX_SENTENCE_CHARS:
                     continue
-                learn_from_sentence(rt, utt, answer)
+                _learn_from_sentence(rt, utt, answer)
                 rt.mark(utt, sentence_answer=answer)
                 done = True
                 continue

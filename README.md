@@ -243,7 +243,8 @@ A fix the *model* teaches is offered first but only becomes automatic once you c
 ## Transcribe from your iPhone
 
 `hermes saywhat listen` turns your server into a private transcriber: an iPhone Shortcut records you and sends the
-audio over Tailscale, and a page shows the text and asks about unclear words. See [docs/iphone.md](docs/iphone.md).
+audio over Tailscale, asks about unclear words in a small list, and copies the text. No app or browser opens. See
+[docs/iphone.md](docs/iphone.md).
 
 ## Settings
 

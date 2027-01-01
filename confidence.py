@@ -417,17 +417,11 @@ def confirmed_text(utterance: dict, answers: dict[str, str]) -> str:
     return " ".join(parts)
 
 
-def confirmed_parts(utterance: dict) -> list:
-    """The pieces ``confirmed_text`` joins, for a page that shows picks as they are made: plain
-    strings, and ``{"heard", "tail"}`` where a flagged word (and its punctuation) goes."""
+def span_in_context(utterance: dict, sp: dict, around: int = 3) -> str:
+    """The flagged words with a few of their neighbours, to recognize the place in the sentence."""
     fixed = _fixed_words(utterance)
-    parts, idx = [], 0
-    for sp in utterance["spans"]:
-        parts.extend(w["w"] for w in fixed[idx:sp["i"]])
-        last = fixed[sp["j"] - 1]["w"]
-        parts.append({"heard": sp["heard"], "tail": last[len(_strip_punct(last)):]})
-        idx = sp["j"]
-    return parts + [w["w"] for w in fixed[idx:]]
+    start, end = max(sp["i"] - around, 0), min(sp["j"] + around, len(fixed))
+    return ("… " if start else "") + _join(fixed[start:end]) + (" …" if end < len(fixed) else "")
 
 
 def hotword_terms(utterance: dict, limit: int = 12) -> list[str]:
