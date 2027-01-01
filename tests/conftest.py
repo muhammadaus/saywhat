@@ -30,6 +30,16 @@ class MemoryStore:
         self.data[key] = json.loads(json.dumps(value))  # enforce JSON-serializable like PluginState
 
 
+@pytest.fixture(autouse=True)
+def no_sentence_model(monkeypatch):
+    """Tests never download the model that checks words against their sentence."""
+    from saywhat.context import SentenceModel
+
+    def unavailable(local):
+        raise ImportError("not in tests")
+    monkeypatch.setattr(SentenceModel, "_open", staticmethod(unavailable))
+
+
 @pytest.fixture
 def store():
     return MemoryStore()

@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import time
 from typing import Callable
 
+from .align import normalize
 from .coaching import NUANCE_TAGS
 from .practice import PracticeLog, add_pronunciation, score_attempt, tally_sounds
 from .pronunciation import feedback
+from .review import SHOW_DAYS
 from .runtime import Runtime
 
 MAX_TERM_CHARS = 64
@@ -194,6 +197,7 @@ class Tools:
                        auto_corrections=d.auto_corrections(self.rt.setting("auto_correct_after")),
                        clarified=(self.rt.store.get("stats", None) or {}).get("clarified", 0),
                        recognition=self.rt.calibrator.report(),
+                       misheard_words=self.rt.words.summary(),
                        pronunciation_engines=self.rt.pronunciation.status())
         except Exception as exc:
             return _err(f"saywhat_progress: {exc}")
@@ -275,6 +279,7 @@ class Tools:
                             and a["heard"].lower() == heard.lower() and a["chosen"].lower() == term.lower()), None)
                 if hit:
                     self.rt.calibrator.record_rejected(hit["prior"])
+                    self.rt.words.confirm(last["id"], {normalize(hit["heard"]): hit["heard"]})
                 return _ok(rejected={heard: term}, note="saywhat will ask instead of correcting this from now on.")
             if action == "teach":
                 heard = (args.get("heard_as") or "").strip()
@@ -325,6 +330,8 @@ class Tools:
                 return prompt
             pronunciation = self._coach_pronunciation()
             return f"Prompt quality\n{prompt}\n\n{pronunciation}" if pronunciation else prompt
+        if verb == "review":
+            return self._review_words(rest.strip())
         if verb == "setup":
             terms = [t.strip() for t in rest.replace("\n", ",").split(",") if t.strip()]
             if not terms:
@@ -343,6 +350,27 @@ class Tools:
             out = json.loads(self.dictionary({"action": "remove", "term": rest.strip()}))
             return f'Forgot "{rest.strip()}"' if out.get("existed") else f'"{rest.strip()}" was not in your dictionary'
         return self._status()
+
+    def _review_words(self, rest: str) -> str:
+        """Typed by the user, so it may teach the dictionary."""
+        words = self.rt.words
+        if rest == "clear":
+            words.clear()
+            return "Cleared the words kept for review. Your dictionary is unchanged."
+        if not rest:
+            return words.text()
+        match = re.fullmatch(r"(\d+)\s*(?:=\s*(.+)|(ok))", rest, re.IGNORECASE)
+        if not match or len(match[2] or "") > MAX_TERM_CHARS:
+            return "Use /saywhat review, /saywhat review 1 = <what you said>, /saywhat review 1 ok, or /saywhat review clear."
+        entry = words.answer(int(match[1]), match[2])
+        if entry is None:
+            return "That number is not in the list. Run /saywhat review to see it again."
+        if entry["status"] == "right":
+            if entry["how"] == "fixed":
+                self.rt.dictionary.reject(entry["heard"], entry["maybe"])
+            return f'Noted: "{entry["heard"]}" was right.'
+        self.rt.dictionary.record_correction(entry["heard"], entry["meant"])
+        return f'Noted: you said "{entry["meant"]}", not "{entry["heard"]}". saywhat will offer it next time.'
 
     def _coach_pronunciation(self) -> str:
         """Display saved feedback only; a coach request never analyzes or records audio."""
@@ -446,6 +474,9 @@ class Tools:
                      + ("phones + stress + intonation" if engines["phonemes"] else
                         "intonation only (missing: " + ", ".join(
                             k for k in ("allosaurus", "espeak") if not engines["installed"][k]) + ")"))
+        waiting = len(self.rt.words.unconfirmed(SHOW_DAYS))
+        if waiting:
+            lines.append(f"  doubtful words to look back on: {waiting}   see them with /saywhat review")
         last = self.rt.last_utterance()
         if last:
             flagged = ", ".join(f'"{sp["heard"]}"' for sp in last["spans"]) or "none"
@@ -455,6 +486,6 @@ class Tools:
             top = ", ".join(r["label"].lower() for r in coaching["recurring"][:3]) or "none"
             lines.append(f'  prompt coaching: {coaching["prompts_reviewed"]} prompts reviewed, average prompt '
                          f'score {coaching["average"]}/100, recurring: {top}')
-        lines.append("  /saywhat setup <terms> | practice <sentence> | practice stop | coach | teach <heard> = <term> | forget <term>")
+        lines.append("  /saywhat setup <terms> | practice <sentence> | practice stop | coach | review | teach <heard> = <term> | forget <term>")
         lines.append("  enable with: hermes config set stt.provider saywhat")
         return "\n".join(lines)

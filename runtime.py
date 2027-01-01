@@ -10,8 +10,10 @@ from typing import Any, Callable
 from .align import normalize
 from .calibration import Calibrator
 from .coaching import PromptLog, review_prompt
+from .context import SentenceModel
 from .dictionary import PersonalDictionary
 from .pronunciation import PronunciationAnalyzer
+from .review import WordReview
 
 # Requests to review the preceding prompt. They are not new material to score, and recording
 # them would replace the review the user is asking about.
@@ -45,6 +47,8 @@ DEFAULTS: dict[str, Any] = {
 
 
 class Runtime:
+    source = "hermes"  # where recordings come from, for the word review
+
     def __init__(self, store, get_setting: Callable[[str, Any], Any], coaching_store=None, daily_queue=None):
         self.store = store
         self._get_setting = get_setting
@@ -53,7 +57,9 @@ class Runtime:
         # Recognition learning is profile-local; prompting habits are intentionally shared
         # across the user's profiles when a shared coaching store is supplied.
         self.prompts = PromptLog(coaching_store or store)
+        self.words = WordReview(coaching_store or store)
         self.pronunciation = PronunciationAnalyzer()  # loads nothing until a recording is analyzed
+        self.sentences = SentenceModel()  # also loads on first use
         self._daily_queue = daily_queue
         self._recent: deque[dict] = deque(maxlen=8)
         self._lock = threading.Lock()
@@ -65,6 +71,9 @@ class Runtime:
             return type(default)(value) if value is not None else default
         except (TypeError, ValueError):
             return default
+
+    def asks_by_context(self) -> bool:
+        return str(self.setting("ask_back")).strip().lower() != "always"
 
     # -- utterances ----------------------------------------------------------
     def remember(self, utterance: dict) -> None:

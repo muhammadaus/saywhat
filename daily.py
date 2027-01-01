@@ -211,7 +211,9 @@ def main():
             parser.error('--latest requires a pronunciation queue')
         report = format_report(DailyQueue(args.queue).latest())
     else:
-        sections = [format_prompt_quality(SharedCoachingStore(args.coaching_store), now)]
+        from .review import format_daily
+        store = SharedCoachingStore(args.coaching_store)
+        sections = ['\n\n'.join(filter(None, [format_daily(store, now), format_prompt_quality(store, now)]))]
         if args.queue:
             from .pronunciation import PronunciationAnalyzer
             try:
