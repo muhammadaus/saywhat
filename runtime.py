@@ -34,6 +34,7 @@ DEFAULTS: dict[str, Any] = {
     "auto_correct_after": 3,
     "auto_correct_confidence": 0.9,
     "ask_unfamiliar_below": 0.45,
+    "ask_back": "context",
     "max_candidates": 4,
     "match_window_seconds": 300,
     "coach_prompts": "all",
